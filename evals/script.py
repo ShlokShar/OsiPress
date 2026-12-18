@@ -261,7 +261,7 @@ ai_service = AIService()
 eval_service = EvalService()
 evaluated_at = datetime.now(timezone.utc).isoformat()
 config = {
-    "production_model": ai_service.model,
+    "production_model": ai_service.translation_model,
     "judge_model": eval_service.model,
     "translation_model": ai_service.translation_model,
     "translation_method": "AIService.translate_headline",

@@ -63,7 +63,7 @@ and the Flask app that displays them.
 The script runs twice a day. It:
 
 1. reads each source's RSS feed
-2. uses a light weight OpenAI model to filter for political relevancy
+2. classifies headlines for political relevance in batches
 3. extracts the text from each article with Trafilatura
 4. translates the headline into English
 5. creates a short summary with supporting quotes
@@ -79,10 +79,12 @@ Failures are logged and do not stop other items or feeds. An
 empty run does not replace the latest published edition. Article URLs and
 redirects are checked before they are downloaded.
 
-The `outlet_run_log` table records feed counts and OpenAI token usage for each
+The `outlet_run_log` table records feed counts and token usage for each
 outlet and run. `cheap_pass_calls` counts headline classification attempts;
 `full_pass_calls` counts article-processing attempts. Event finalization usage
 is logged separately because it can combine articles from multiple outlets.
+Individual provider calls are recorded in `llm_calls`. Fetched article text is
+stored in `article_text` for internal use.
 
 The Flask application reads the latest successful atomic run from the database.
 `/today` displays the most recent articles, while `/archive` lets the user view
@@ -124,7 +126,26 @@ Create a `.env` file in the root of the project and fill in these fields:
 ```env
 DATABASE_URL=postgresql://osipress:your_password@localhost:5432/osipress
 OPENAI_API_KEY=your_openai_api_key
+PRIMARY_LLM_PROVIDER=openai
+GEMINI_API_KEY=your_gemini_api_key
 ```
+
+Set `PRIMARY_LLM_PROVIDER=openai` for scheduled ingestion; Gemini is the fallback. `LLM_BATCH_SIZE` defaults to
+8; `GEMINI_REQUESTS_PER_MINUTE` and `GEMINI_REQUESTS_PER_DAY` default to 15
+and 500. Gemini usage is tracked across runs in a local SQLite file; set
+`GEMINI_QUOTA_FILE` to change its location. `LLM_NAMES_FILE` optionally selects
+another names glossary with entries grouped under country headings such as `[Iran]`
+and `[Israel]`. Embeddings and event clustering continue to use OpenAI.
+
+Scheduled ingestion sends requests to OpenAI synchronously. When OpenAI fails,
+Gemini is the fallback if its API key is configured. Each request
+contains articles from one country.
+
+
+The provider comparison uses the existing 40-article cached evaluation set and
+full article text. Run `python -m evals.compare_article_providers`, followed by
+`python -m evals.audit_article_names`. The comparison CSV reports per-batch
+usage and estimated per-article usage; the calls JSON records retries separately.
 
 Create the database tables by running the migrations:
 

@@ -1,7 +1,7 @@
 
 from pydantic import (
     BaseModel,
-    Field
+    Field, PrivateAttr
 )
 
 from cron.ai.tags import ALLOWED_TAGS
@@ -58,9 +58,10 @@ class EventTitle(BaseModel):
 
 class Parsed(DateModel):
     references: list[str] = Field(
-        description="a list of quotes from the article that are used for the summary"
+        max_length=3, description="At most three exact excerpts, each at most 40 words"
     )
     references_for_translation: list[str] = Field(
+        max_length=3,
         description=(
             "Copies of the references in the same order, with complete Solar "
             "Hijri dates replaced by placeholders for translation. "
@@ -68,6 +69,7 @@ class Parsed(DateModel):
         )
     )
     references_dates: list[list[IranianDate]] = Field(
+        max_length=3,
         description=(
             "One list per translated reference containing only complete, "
             "non-range Solar Hijri dates with three explicit components. Each "
@@ -85,3 +87,24 @@ class TranslatedHeadline(DateModel):
     translated_headline: str = Field(
         description="headline translated verbatim to English"
     )
+
+
+class ClassifiedItem(BaseModel):
+    id: str
+    political: bool
+
+
+class ProcessedItem(BaseModel):
+    _dropped: dict[str, int] = PrivateAttr(default_factory=dict)
+    id: str
+    headline: TranslatedHeadline
+    article: Parsed
+    translated_references: list[str] = Field(max_length=3)
+
+
+class ClassificationBatch(BaseModel):
+    items: list[ClassifiedItem]
+
+
+class ProcessedBatch(BaseModel):
+    items: list[ProcessedItem]

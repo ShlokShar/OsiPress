@@ -33,7 +33,7 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 class AIService:
     def __init__(self, model: str = "gpt-5.4-nano",
-                 translation_model: str = "gpt-5.6-luna"):
+                 translation_model: str = "gpt-6-luna"):
         self.client = OpenAI(
             api_key=os.getenv("OPENAI_API_KEY"),
         )
@@ -41,12 +41,28 @@ class AIService:
         self.translation_model = translation_model
         self.input_tokens = 0
         self.output_tokens = 0
+        self.log_call = None
 
-    def record_usage(self, response) -> None:
+    def record_usage(self, response, operation: str, article_count: int = 1) -> None:
         usage = getattr(response, "usage", None)
         if usage:
             self.input_tokens += getattr(usage, "input_tokens", 0) or 0
             self.output_tokens += getattr(usage, "output_tokens", 0) or 0
+        if self.log_call:
+            details = getattr(usage, 'output_tokens_details', None) if usage else None
+            self.log_call({'provider': 'openai', 'model': response.model,
+                           'operation': operation, 'article_count': article_count,
+                           'input_tokens': getattr(usage, 'input_tokens', None),
+                           'output_tokens': getattr(usage, 'output_tokens', None),
+                           'reasoning_tokens': getattr(details, 'reasoning_tokens', None),
+                           'fallback': False, 'error': None})
+
+    def record_failure(self, operation: str, exception: Exception, article_count: int = 1) -> None:
+        if self.log_call:
+            self.log_call({'provider': 'openai', 'model': self.model, 'operation': operation,
+                           'article_count': article_count, 'input_tokens': None,
+                           'output_tokens': None, 'reasoning_tokens': None,
+                           'fallback': False, 'error': type(exception).__name__})
 
 
     def classify(self, headline: str) -> bool:
@@ -62,12 +78,13 @@ class AIService:
             raise ValueError("Cannot classify an empty headline")
 
         response = self.client.responses.parse(
-            model=self.model,
+            model=self.translation_model,
+            reasoning=Reasoning(effort="none"),
             instructions=CLASSIFY_INSTRUCTIONS,
             input=f"Headline: {headline}",
             text_format=HeadlineClassifier
         )
-        self.record_usage(response)
+        self.record_usage(response, 'classify')
         parsed = response.output_parsed
         if not parsed:
             raise ValueError("No parsed classification")
@@ -93,7 +110,7 @@ class AIService:
             input=f"Headline: {headline}",
             text_format=TranslatedHeadline
         )
-        self.record_usage(response)
+        self.record_usage(response, 'headline')
 
         parsed = response.output_parsed
         if not parsed:
@@ -121,12 +138,13 @@ class AIService:
             return None
 
         response = self.client.responses.parse(
-            model=self.model,
+            model=self.translation_model,
+            reasoning=Reasoning(effort="none"),
             instructions=SUMMARIZE_INSTRUCTIONS,
             input=f"Headline:\n{headline}\n\nArticle:\n{text}",
             text_format=Parsed
         )
-        self.record_usage(response)
+        self.record_usage(response, 'summary')
 
         parsed = response.output_parsed
         if not parsed:
@@ -157,11 +175,12 @@ class AIService:
                     input=json.dumps({"article_fact": fact, "candidates": candidates}),
                     text_format=EventJudge,
                 )
-                self.record_usage(response)
+                self.record_usage(response, 'event_judge')
                 parsed = response.output_parsed
                 if parsed:
                     return parsed.event_id
             except Exception as exception:
+                self.record_failure('event_judge', exception)
                 error = exception
         raise ValueError("Event judge returned no structured output") from error
 
@@ -175,11 +194,12 @@ class AIService:
                     input=json.dumps({"facts": facts, "topics": topics}),
                     text_format=EventTitle,
                 )
-                self.record_usage(response)
+                self.record_usage(response, 'event_title', len(facts))
                 parsed = response.output_parsed
                 if parsed:
                     return parsed
             except Exception as exception:
+                self.record_failure('event_title', exception, len(facts))
                 error = exception
         raise ValueError("Event title call returned no structured output") from error
 

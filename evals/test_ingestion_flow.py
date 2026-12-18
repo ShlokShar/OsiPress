@@ -25,6 +25,35 @@ def run_feed(monkeypatch, entries, info, pending=None):
     ai = SimpleNamespace(input_tokens=0, output_tokens=0,
                          classify=lambda title: title != 'sport')
     vectors = SimpleNamespace(input_tokens=0)
+    class Provider:
+        batch_size = 8
+        input_tokens = 0
+        output_tokens = 0
+
+        def __init__(self, **kwargs):
+            pass
+
+        def process(self, operation, items):
+            if operation == 'classify':
+                return {item['id']: SimpleNamespace(political=item['headline'] != 'sport')
+                        for item in items}
+            output = {}
+            for item in items:
+                item_entry = next(entry for entry in entries if entry.title == item['headline'])
+                result = info(item_entry)
+                if result:
+                    fact = SimpleNamespace(model_dump=lambda: result[9])
+                    output[item['id']] = SimpleNamespace(
+                        headline=SimpleNamespace(translated_headline=result[1]),
+                        article=SimpleNamespace(summary=result[3], references=result[4],
+                                                tags=result[6], neutral_fact=fact),
+                        translated_references=result[5],
+                    )
+            return output
+    monkeypatch.setattr(ingestion, 'ArticleProvider', Provider)
+    monkeypatch.setattr(ingestion, 'is_safe_article_url', lambda *args: True)
+    monkeypatch.setattr(ingestion, 'get_article_content', lambda *args: 'test article')
+    vectors.embed = lambda *args: None
     monkeypatch.setattr(ingestion, 'setup', lambda: (ai, vectors, datetime.now(timezone.utc),
                                                      {'Iran': {'one': {}}}))
     monkeypatch.setattr(ingestion, 'get_country', lambda country: SimpleNamespace(id=1))
@@ -54,7 +83,6 @@ def run_feed(monkeypatch, entries, info, pending=None):
     monkeypatch.setattr(ingestion, 'start_ingestion_run', lambda *args: 1)
     monkeypatch.setattr(ingestion, 'complete_ingestion_run', lambda *args: True)
     monkeypatch.setattr(ingestion, 'setup_event_clusterer', lambda *args: None)
-    monkeypatch.setattr(ingestion, 'get_article_info', info)
     monkeypatch.setattr(ingestion, 'MAX_ITEMS_PER_OUTLET_PER_RUN', 1)
     monkeypatch.setattr(ingestion, 'EVENT_CLUSTERING_ENABLED', False)
     monkeypatch.setattr(ingestion, 'mark_item_seen', lambda outlet, guid, now: seen.append(guid))
@@ -127,3 +155,30 @@ def test_finalization_runs_when_all_feeds_are_empty(monkeypatch):
     with pytest.raises(RuntimeError, match='no successfully fetched feeds'):
         ingestion.main()
     assert finalized == [True]
+
+
+def test_classification_runs_up_to_six_packs_concurrently():
+    import threading
+    import time
+    from concurrent.futures import ThreadPoolExecutor
+
+    lock = threading.Lock()
+    active = 0
+    peak = 0
+    class Provider:
+        batch_size = 8
+        item_errors = {}
+        def process(self, operation, items):
+            nonlocal active, peak
+            with lock:
+                active += 1
+                peak = max(peak, active)
+            time.sleep(0.05)
+            with lock:
+                active -= 1
+            return {item['id']: SimpleNamespace(political=True) for item in items}
+    items = [(entry(str(i), 1), str(i), str(i), None, None) for i in range(48)]
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        results = list(ingestion.classified_items(items, 1, set(), Provider(), 'Iran', executor))
+    assert len(results) == 48
+    assert peak == 6

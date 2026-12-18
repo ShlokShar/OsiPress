@@ -122,7 +122,7 @@ canonical English names and consistent transliteration. Replace loaded terms
 with neutral terms, such as "Zionist regime" with "Israel". Do not include
 adjectives, motive, casualty framing, or attribution of blame.
 - summary: at most 3 sentences, written in English.
-- references: short excerpts quoted exactly from the article in its original \
+- references: at most three excerpts, each at most 30 words, quoted exactly from the article in its original \
 language that support the summary. Do not translate these.
 - references_for_translation: copies of references in the same order, with complete
 Iranian Solar Hijri dates replaced by ordered placeholders as described below.

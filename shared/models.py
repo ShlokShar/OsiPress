@@ -285,6 +285,39 @@ class OutletRunLog(Base):
     output_tokens: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
 
+class ArticleText(Base):
+    __tablename__ = 'article_text'
+
+    article_id: Mapped[int] = mapped_column(ForeignKey('articles.id'), primary_key=True)
+    raw_text: Mapped[str] = mapped_column(Text)
+    fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class LLMCall(Base):
+    __tablename__ = 'llm_calls'
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    run_id: Mapped[Optional[int]] = mapped_column(ForeignKey('ingestion_runs.id'))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    provider: Mapped[str] = mapped_column(Text)
+    model: Mapped[str] = mapped_column(Text)
+    operation: Mapped[str] = mapped_column(Text)
+    article_count: Mapped[int] = mapped_column(Integer)
+    input_tokens: Mapped[Optional[int]] = mapped_column(Integer)
+    output_tokens: Mapped[Optional[int]] = mapped_column(Integer)
+    reasoning_tokens: Mapped[Optional[int]] = mapped_column(Integer)
+    fallback: Mapped[bool] = mapped_column()
+    error: Mapped[Optional[str]] = mapped_column(Text)
+    retry: Mapped[bool] = mapped_column(default=False)
+    mode: Mapped[str] = mapped_column(Text, default='sync')
+
+
+def log_llm_call(run_id: int, record: dict) -> None:
+    with SessionLocal() as session:
+        session.add(LLMCall(run_id=run_id, created_at=datetime.now(timezone.utc), **record))
+        session.commit()
+
+
 class PendingItem(Base):
     __tablename__ = 'pending_items'
 
@@ -526,7 +559,8 @@ def find_article_by_url(
         return article
 
 
-def add_canonical_article(article: Articles, normalized_url: str, pending: Optional[dict] = None) -> Articles:
+def add_canonical_article(article: Articles, normalized_url: str, pending: Optional[dict] = None,
+                          raw_text: Optional[str] = None, fetched_at: Optional[datetime] = None) -> Articles:
     """Save a processed article and claim its normalized URL atomically."""
 
     url_hash = hashlib.sha256(normalized_url.encode("utf-8")).hexdigest()
@@ -539,6 +573,9 @@ def add_canonical_article(article: Articles, normalized_url: str, pending: Optio
                 url=normalized_url,
                 article_id=article.id,
             ))
+            if raw_text is not None:
+                session.add(ArticleText(article_id=article.id, raw_text=raw_text,
+                                        fetched_at=fetched_at or datetime.now(timezone.utc)))
             if pending is not None:
                 queued = session.get(PendingItem, (pending['outlet_id'], pending['guid']))
                 queued.article_id = article.id

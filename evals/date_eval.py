@@ -442,7 +442,7 @@ def main() -> int:
         "evaluated_at": datetime.now(timezone.utc).isoformat(),
         "config": {
             "dataset_version": document["version"],
-            "production_model": ai_service.model,
+            "production_model": ai_service.translation_model,
             "translation_model": ai_service.translation_model,
             "method": "AIService.summarize",
             "case_ids": arguments.case or "all",

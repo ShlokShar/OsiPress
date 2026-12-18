@@ -1,8 +1,11 @@
 
 import json
 import heapq
+import hashlib
 import os
 import time
+from concurrent.futures import ThreadPoolExecutor
+from itertools import islice
 from datetime import (
     datetime,
     timezone
@@ -20,6 +23,7 @@ from feedparser.util import FeedParserDict
 from sqlalchemy import func, tuple_
 
 from cron.ai.service import AIService
+from cron.ai.article_provider import ArticleProvider
 from cron.events.cluster import EventClusterer, ReplayArticle
 from cron.events.config import EVENTS_COLLECTION
 from cron.events.vector_store import EventVectorStore
@@ -29,9 +33,6 @@ from cron.util.article import (
 )
 from cron.util.backfill_vectors import upsert_article
 from cron.util.log import add_log
-from cron.util.translation import (
-    translate_references
-)
 from cron.util.url import normalize_article_url, normalize_item_guid
 from shared.database import SessionLocal
 from shared.models import (
@@ -44,6 +45,7 @@ from shared.models import (
     Sources,
     add_outlet_token_usage,
     add_canonical_article,
+    log_llm_call,
     complete_ingestion_run,
     fail_ingestion_run,
     find_article_by_url,
@@ -71,19 +73,6 @@ class SourceConfig(TypedDict, total=False):
 SourcesData = dict[str, dict[str, SourceConfig]]
 SetupResult = tuple[AIService, SearchService, datetime, SourcesData]
 SourceResult = tuple[Sources, str, str]
-ArticleInfo = tuple[
-    str,
-    str,
-    str,
-    str,
-    list[str],
-    list[str],
-    list[str],
-    Optional[list[float]],
-    Optional[datetime],
-    dict,
-]
-
 
 MAX_ITEMS_PER_OUTLET_PER_RUN = int(os.getenv("MAX_ITEMS_PER_OUTLET_PER_RUN", "25"))
 SOURCES_PATH = Path(__file__).resolve().parent / "sources.json"
@@ -273,96 +262,6 @@ def item_published_at(entry: FeedParserDict) -> Optional[datetime]:
         return None
 
 
-def get_article_info(
-    entry: FeedParserDict,
-    ai_service: AIService,
-    vector_service: SearchService,
-    already_classified: bool = False,
-) -> Optional[ArticleInfo]:
-    """
-    Retrieves all the information needed to create an article instance,
-    including the article vector.
-
-    :param entry: the RSS feed entry to process
-    :param ai_service: the service used to classify and process article text
-    :param vector_service: the service used to embed the article overview
-    :return: the processed article information, or None if processing fails
-    """
-
-    headline = "Unknown headline"
-    try:
-        headline = entry.title
-        relevant = already_classified or ai_service.classify(headline)
-        link = entry.link
-
-        if not is_safe_article_url(link):
-            return None
-        if not relevant:
-            return None
-        article_content = get_article_content(link)
-        if article_content == "empty article.":
-            return None
-
-        translated_headline = ai_service.translate_headline(headline)
-        processed_article = ai_service.summarize(
-            headline,
-            article_content,
-        )
-
-        if not processed_article:
-            return None
-
-        summary = processed_article.summary
-        references_original = processed_article.references
-        references = processed_article.references_for_translation
-        tags = processed_article.tags
-
-        try:
-            references_translated = translate_references(references)
-        except Exception as exception:
-            add_log(
-                f"{headline}: reference translation failed "
-                f"({type(exception).__name__}): {exception}; saving article "
-                f"with untranslated references"
-            )
-            references_translated = references_original.copy()
-
-        article_overview = (
-            f"{translated_headline}:{summary}"
-        )
-
-        try:
-            vector = vector_service.embed(article_overview)
-        except Exception as exception:
-            add_log(
-                f"exception: {type(exception).__name__}: "
-                f"{exception}; failed to embed article overview: "
-                f"{article_overview}"
-            )
-            vector = None
-
-        published_at = item_published_at(entry)
-
-        return (
-            headline,
-            translated_headline,
-            link,
-            summary,
-            references_original,
-            references_translated,
-            tags,
-            vector,
-            published_at,
-            processed_article.neutral_fact.model_dump(),
-        )
-    except Exception as exception:
-        add_log(
-            f"{headline}: failed to process article "
-            f"({type(exception).__name__}): {exception}"
-        )
-        return None
-
-
 def setup_event_clusterer(
     ai_service: AIService,
     run_id: int,
@@ -443,12 +342,55 @@ def pending_cluster_articles(run_id: int):
         yield from batch
 
 
+def provider_request(provider, operation, items):
+    try:
+        results = provider.process(operation, items)
+        return results, dict(getattr(provider, 'item_errors', {}))
+    except Exception as exception:
+        return {}, {item['id']: type(exception).__name__ for item in items}
+
+
+def classified_items(items, source_id, seen, provider, country, executor):
+    iterator = iter(items)
+    while True:
+        pending = []
+        for _ in range(6):
+            batch = list(islice(iterator, provider.batch_size))
+            if not batch:
+                break
+            candidates = {}
+            for entry, guid, normalized, _, item_pending in batch:
+                known = item_pending is None and (guid in seen or normalized in seen)
+                if not known and not (item_pending and item_pending.political) and (getattr(entry, 'title', '') or '').strip():
+                    item_id = hashlib.sha256(f'{source_id}:{guid}'.encode()).hexdigest()
+                    candidates.setdefault(item_id, {'id': item_id, 'headline': entry.title, 'country': country})
+            future = executor.submit(provider_request, provider, 'classify', list(candidates.values())) if candidates else None
+            pending.append((batch, future))
+        if not pending:
+            return
+        completed = [(batch, future.result() if future else ({}, {})) for batch, future in pending]
+        for batch, (results, failures) in completed:
+            provider.item_errors = failures
+            for item in batch:
+                item_id = hashlib.sha256(f'{source_id}:{item[1]}'.encode()).hexdigest()
+                yield (*item, results.get(item_id))
+
+
 def main() -> None:
     if MAX_ITEMS_PER_OUTLET_PER_RUN < 1:
         raise ValueError("MAX_ITEMS_PER_OUTLET_PER_RUN must be positive")
 
     ai_service, vector_service, run_time, data = setup()
+    article_provider = ArticleProvider(provider='openai')
+    executor = ThreadPoolExecutor(max_workers=6)
     run_id = start_ingestion_run(run_time)
+    def record_call(record):
+        try:
+            log_llm_call(run_id, record)
+        except Exception as exception:
+            add_log(f'LLM call log failed ({type(exception).__name__}): {exception}')
+    article_provider.log_call = record_call
+    ai_service.log_call = record_call
     configured_sources = sum(len(sources) for sources in data.values())
     successful_sources = 0
     event_clusterer = setup_event_clusterer(ai_service, run_id)
@@ -470,8 +412,9 @@ def main() -> None:
                     gap=False, cheap_pass_calls=0, full_pass_calls=0,
                     input_tokens=0, output_tokens=0,
                 )
-                input_start = ai_service.input_tokens + vector_service.input_tokens
-                output_start = ai_service.output_tokens
+                input_start = ai_service.input_tokens + vector_service.input_tokens + article_provider.input_tokens
+                output_start = ai_service.output_tokens + article_provider.output_tokens
+                pending_batches = []
                 try:
                     feed = validate_feed(url, country, source_name)
                     entries = feed.entries if feed is not None else []
@@ -526,7 +469,82 @@ def main() -> None:
                     position = 0
                     accepted = 0
                     keys = set()
-                    for entry, guid, normalized, published_at, pending in ordered_items:
+                    ready = []
+                    pending_batches = []
+                    def flush_articles():
+                        nonlocal successful_sources
+                        batch = ready[:]
+                        ready.clear()
+                        inputs = []
+                        fetched = {}
+                        for item_entry, item_guid, item_normalized, item_position in batch:
+                            item_id = hashlib.sha256(f'{source_object.id}:{item_guid}'.encode()).hexdigest()
+                            try:
+                                if not is_safe_article_url(item_entry.link):
+                                    raise ValueError('Unsafe article URL')
+                                content = get_article_content(item_entry.link)
+                                if content == 'empty article.':
+                                    raise ValueError('Empty article')
+                                fetched[item_id] = (item_entry, item_guid, item_normalized,
+                                                    item_position, content, datetime.now(timezone.utc))
+                                inputs.append({'id': item_id, 'headline': item_entry.title, 'text': content, 'country': country})
+                            except Exception as exception:
+                                add_log(f'{country} / {source_name}: article fetch failed ({type(exception).__name__}): {exception}')
+                        if not inputs:
+                            return
+                        future = executor.submit(provider_request, article_provider, 'process', inputs)
+                        pending_batches.append((future, inputs, fetched))
+                        if len(pending_batches) >= 6:
+                            finish_batch()
+                    def finish_batch():
+                        nonlocal successful_sources
+                        future, inputs, fetched = pending_batches.pop(0)
+                        results, failures = future.result()
+                        for item in inputs:
+                            item_id = item['id']
+                            result = results.get(item_id)
+                            if result is None:
+                                reason = failures.get(item_id, 'missing output')
+                                add_log(f'{country} / {source_name}: article processing failed ({reason})')
+                                continue
+                            item_entry, item_guid, item_normalized, item_position, content, fetched_at = fetched[item_id]
+                            try:
+                                processed = result.article
+                                overview = f'{result.headline.translated_headline}:{processed.summary}'
+                                try:
+                                    vector = vector_service.embed(overview)
+                                except Exception as exception:
+                                    add_log(f'{country} / {source_name}: embedding failed ({type(exception).__name__}): {exception}')
+                                    vector = None
+                                article = Articles(
+                                    source_id=source_object.id, headline=item_entry.title,
+                                    translated_headline=result.headline.translated_headline,
+                                    link=item_entry.link, summary=processed.summary,
+                                    references_original=processed.references,
+                                    references_translated=result.translated_references,
+                                    tags=processed.tags, embedding=vector,
+                                    published_at=item_published_at(item_entry),
+                                    neutral_fact=processed.neutral_fact.model_dump(), captured_at=run_time,
+                                )
+                                article = add_canonical_article(
+                                    article, item_normalized,
+                                    pending={'outlet_id': source_object.id, 'guid': item_guid,
+                                             'run_id': run_id, 'first_seen': run_time},
+                                    raw_text=content, fetched_at=fetched_at,
+                                )
+                                stage_pending_item(source_object.id, item_guid, article.id, run_id, run_time)
+                                upsert_article(article, vector_service)
+                                if stage_appearance(run_id, source_object.id, article.id, item_position):
+                                    if not entries:
+                                        successful_sources += 1
+                                if not EVENT_CLUSTERING_ENABLED:
+                                    complete_pending_item(source_object.id, item_guid)
+                                log.processed += 1
+                            except Exception as exception:
+                                add_log(f'{country} / {source_name}: item failed ({type(exception).__name__}): {exception}')
+                    for entry, guid, normalized, published_at, pending, classification in classified_items(
+                        ordered_items, source_object.id, seen, article_provider, country, executor
+                    ):
                         if guid in feed_guids:
                             if guid in keys:
                                 continue
@@ -573,7 +591,12 @@ def main() -> None:
                                            getattr(entry, 'title', '') or '', published_at)
                             if not retrying:
                                 log.cheap_pass_calls += 1
-                                if not ai_service.classify(getattr(entry, "title", "")):
+                                if classification is None:
+                                    item_id = hashlib.sha256(f'{source_object.id}:{guid}'.encode()).hexdigest()
+                                    reason = getattr(article_provider, 'item_errors', {}).get(item_id, 'missing output')
+                                    add_log(f"{country} / {source_name}: headline classification failed ({reason})")
+                                    continue
+                                if not classification.political:
                                     complete_pending_item(source_object.id, guid)
                                     seen.add(guid)
                                     continue
@@ -587,24 +610,11 @@ def main() -> None:
                             accepted += 1
                             if article is None:
                                 log.full_pass_calls += 1
-                                info = get_article_info(entry, ai_service, vector_service, already_classified=True)
-                                if not info:
-                                    continue
-                                (headline, translated_headline, link, summary, references,
-                                 translated, tags, vector, published_at, neutral_fact) = info
-                                article = Articles(
-                                    source_id=source_object.id, headline=headline,
-                                    translated_headline=translated_headline, link=link,
-                                    summary=summary, references_original=references,
-                                    references_translated=translated, tags=tags,
-                                    embedding=vector, published_at=published_at,
-                                    neutral_fact=neutral_fact, captured_at=run_time,
-                                )
-                                article = add_canonical_article(
-                                    article, normalized,
-                                    pending={"outlet_id": source_object.id, "guid": guid,
-                                             "run_id": run_id, "first_seen": run_time},
-                                )
+                                ready.append((entry, guid, normalized, position))
+                                position += 1
+                                if len(ready) == article_provider.batch_size:
+                                    flush_articles()
+                                continue
                             stage_pending_item(source_object.id, guid, article.id, run_id, run_time)
                             upsert_article(article, vector_service)
                             if stage_appearance(run_id, source_object.id, article.id, position):
@@ -616,13 +626,20 @@ def main() -> None:
                             log.processed += 1
                         except Exception as exception:
                             add_log(f"{country} / {source_name}: item failed ({type(exception).__name__}): {exception}")
+                    if ready:
+                        flush_articles()
+                    while pending_batches:
+                        finish_batch()
                     if log.skipped_by_cap:
                         add_log(f"{country} / {source_name}: cap hit; {log.skipped_by_cap} political items deferred")
                 except Exception as exception:
                     add_log(f"{country} / {source_name}: feed failed ({type(exception).__name__}): {exception}")
                 finally:
-                    log.input_tokens = ai_service.input_tokens + vector_service.input_tokens - input_start
-                    log.output_tokens = ai_service.output_tokens - output_start
+                    for future, _, _ in pending_batches:
+                        future.result()
+                    pending_batches = []
+                    log.input_tokens = ai_service.input_tokens + vector_service.input_tokens + article_provider.input_tokens - input_start
+                    log.output_tokens = ai_service.output_tokens + article_provider.output_tokens - output_start
                     try:
                         if save_outlet_run_log(log):
                             add_log(f"WARNING: {country} / {source_name}: cap hit for three consecutive runs")
@@ -637,6 +654,7 @@ def main() -> None:
         fail_ingestion_run(run_id)
         raise
     finally:
+        executor.shutdown(wait=True)
         if event_clusterer:
             try:
                 if completed:
