@@ -69,7 +69,7 @@ def fetch_safe_article(url: str) -> bytes:
             )
 
             if response.is_redirect or response.is_permanent_redirect:
-                location = response.headers.get("Location")
+                location = session.get_redirect_target(response)
                 response.close()
                 if not location:
                     raise ValueError("Article redirect has no destination")
