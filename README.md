@@ -130,7 +130,7 @@ PRIMARY_LLM_PROVIDER=openai
 GEMINI_API_KEY=your_gemini_api_key
 ```
 
-Set `PRIMARY_LLM_PROVIDER=openai` for scheduled ingestion; Gemini is the fallback. `LLM_BATCH_SIZE` defaults to
+Set `PRIMARY_LLM_PROVIDER=openai` for scheduled ingestion; GPT-5.6 Luna is the fallback. `LLM_BATCH_SIZE` defaults to
 8; `GEMINI_REQUESTS_PER_MINUTE` and `GEMINI_REQUESTS_PER_DAY` default to 15
 and 500. Gemini usage is tracked across runs in a local SQLite file; set
 `GEMINI_QUOTA_FILE` to change its location. `LLM_NAMES_FILE` optionally selects
@@ -138,7 +138,7 @@ another names glossary with entries grouped under country headings such as `[Ira
 and `[Israel]`. Embeddings and event clustering continue to use OpenAI.
 
 Scheduled ingestion sends requests to OpenAI synchronously. When OpenAI fails,
-Gemini is the fallback if its API key is configured. Each request
+GPT-5.6 Luna is the fallback for article processing. Each request
 contains articles from one country.
 
 

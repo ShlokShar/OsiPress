@@ -30,7 +30,7 @@ def test_missing_batch_item_retries_only_that_item():
     assert calls == [('gemini', ['a', 'b'], False), ('gemini', ['b'], False)]
 
 
-def test_openai_failure_falls_back_to_gemini_for_pack():
+def test_openai_failure_falls_back_to_gpt_56_for_pack():
     service = provider()
     service.provider = 'openai'
     calls = []
@@ -42,7 +42,7 @@ def test_openai_failure_falls_back_to_gemini_for_pack():
     service._request = request
     result = service.process('classify', [{'id': 'a', 'country': 'Iran'}, {'id': 'b', 'country': 'Iran'}])
     assert set(result) == {'a', 'b'}
-    assert calls == [('openai', 2, False), ('gemini', 2, True)]
+    assert calls == [('openai', 2, False), ('openai_fallback', 2, True)]
 
 
 def test_daily_quota_persists_across_provider_instances(tmp_path):
@@ -143,3 +143,33 @@ def test_bad_reference_dropped_and_mixed_script_rejected():
     item['article']['summary'] = 'A mixed فارسی summary'
     with pytest.raises(ValueError, match='Persian or Hebrew'):
         ArticleProvider._validate('process', item, {'text': 'A valid quote appears.'})
+
+
+def test_both_models_failing_leaves_no_result():
+    service = provider()
+    service.provider = 'openai'
+    def request(model, operation, items, fallback, **kwargs):
+        raise ValueError('unavailable')
+    service._request = request
+    assert service.process('classify', [{'id': 'a', 'country': 'Iran'}]) == {}
+    assert 'a' in service.item_errors
+
+
+def test_fallback_call_uses_and_logs_gpt_56():
+    service = provider()
+    service.glossary = {}
+    service.input_tokens = 0
+    service.output_tokens = 0
+    calls = []
+    service.log_call = calls.append
+    def create(**kwargs):
+        assert kwargs['model'] == 'gpt-5.6-luna'
+        assert kwargs['reasoning'] == {'effort': 'none'}
+        return SimpleNamespace(model='gpt-5.6-luna', usage=None,
+                               output_text='{"items":[{"id":"a","political":true}]}')
+    service.openai = SimpleNamespace(responses=SimpleNamespace(create=create))
+    result = service._request('openai_fallback', 'classify', [{'id': 'a', 'country': 'Iran'}], True)
+    assert result[0]['political']
+    assert calls[0]['provider'] == 'openai'
+    assert calls[0]['model'] == 'gpt-5.6-luna'
+    assert calls[0]['fallback'] is True

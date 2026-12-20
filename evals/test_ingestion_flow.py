@@ -141,6 +141,7 @@ def test_finalization_runs_when_all_feeds_are_empty(monkeypatch):
     clusterer = SimpleNamespace(session=session, finalize=lambda: finalized.append(True))
     monkeypatch.setattr(ingestion, 'setup', lambda: (ai, vectors, datetime.now(timezone.utc),
                                                      {'Iran': {'one': {}}}))
+    monkeypatch.setattr(ingestion, 'ArticleProvider', lambda **kwargs: SimpleNamespace(batch_size=8, input_tokens=0, output_tokens=0))
     monkeypatch.setattr(ingestion, 'start_ingestion_run', lambda *args: 1)
     monkeypatch.setattr(ingestion, 'setup_event_clusterer', lambda *args: clusterer)
     monkeypatch.setattr(ingestion, 'get_country', lambda *args: object())

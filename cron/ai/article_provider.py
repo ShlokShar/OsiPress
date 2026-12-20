@@ -101,7 +101,8 @@ class ArticleProvider:
                 time.sleep(2 ** attempt)
 
     def _request(self, provider, operation, items, fallback, retry=False):
-        model = 'gemini-3.1-flash-lite' if provider == 'gemini' else 'gpt-6-luna'
+        model = ('gemini-3.1-flash-lite' if provider == 'gemini' else
+                 'gpt-5.6-luna' if provider == 'openai_fallback' else 'gpt-6-luna')
         batch_model = ClassificationBatch if operation == 'classify' else ProcessedBatch
         instructions = CLASSIFY_INSTRUCTIONS if operation == 'classify' else (
             TRANSLATE_INSTRUCTIONS + '\n\n' + SUMMARIZE_INSTRUCTIONS +
@@ -113,7 +114,7 @@ class ArticleProvider:
                          'already present in the source. Country glossary:\n' + '\n'.join(names))
         instructions += '\n\nProcess each item independently. Return an items list and copy each input id exactly.'
         payload = json.dumps(items, ensure_ascii=False)
-        record = {'provider': provider, 'model': model, 'operation': operation,
+        record = {'provider': 'openai' if provider == 'openai_fallback' else provider, 'model': model, 'operation': operation,
                   'article_count': len(items), 'fallback': fallback, 'input_tokens': None,
                   'output_tokens': None, 'reasoning_tokens': None, 'error': None,
                   'retry': retry, 'mode': 'sync'}
@@ -241,10 +242,10 @@ class ArticleProvider:
             for item_id in sources:
                 self.item_errors[item_id] = type(exception).__name__
             raw = []
-            if provider == 'openai' and self.allow_fallback and not self.gemini_disabled:
+            if provider == 'openai' and self.allow_fallback:
                 try:
-                    raw = self._request_with_retry('gemini', operation, items, True)
-                    provider = 'gemini'
+                    raw = self._request_with_retry('openai_fallback', operation, items, True)
+                    provider = 'openai_fallback'
                 except Exception as fallback_error:
                     for item_id in sources:
                         self.item_errors[item_id] = type(fallback_error).__name__
@@ -273,8 +274,8 @@ class ArticleProvider:
             if item_id in results:
                 continue
             attempts = [provider]
-            if provider == 'openai' and self.allow_fallback and not self.gemini_disabled:
-                attempts.append('gemini')
+            if provider == 'openai' and self.allow_fallback:
+                attempts.append('openai_fallback')
             for candidate in attempts:
                 try:
                     retry = self._request_with_retry(candidate, operation, [source], candidate != self.provider, retry=True)
