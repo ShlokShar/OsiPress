@@ -119,17 +119,22 @@ LIVE_COUNTRY_KEYS = tuple(
 OUTLETS = {
     "Shargh": ("شرق", 1),
     "Etemad": ("اعتماد", 1),
-    "Hamshahri": ("همشهری", 3),
+    "Entekhab": ("انتخاب", 2),
+    "Khabar Online": ("خبرآنلاین", 3),
+    "Hamshahri": ("همشهری", 4),
     "Donya-e-Eqtesad": ("دنیای اقتصاد", 3),
     "Javan": ("جوان", 5),
     "Kayhan": ("کیهان", 5),
     "Tasnim": ("تسنیم", 5),
     "Fars": ("فارس", 5),
     "Haaretz": ("הארץ", 1),
+    "N12 (Channel 12)": ("חדשות 12", 2),
     "Yedioth Ahronoth": ("ידיעות אחרונות", 3),
     "Globes": ("גלובס", 3),
     "Maariv": ("מעריב", 4),
     "Israel Hayom": ("ישראל היום", 5),
+    "Arutz Sheva": ("ערוץ 7", 5),
+    "Srugim": ("סרוגים", 5),
     "Makor Rishon": ("מקור ראשון", 5),
 }
 

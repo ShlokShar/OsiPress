@@ -28,6 +28,7 @@ from cron.events.cluster import EventClusterer, ReplayArticle
 from cron.events.config import EVENTS_COLLECTION
 from cron.events.vector_store import EventVectorStore
 from cron.util.article import (
+    REQUEST_HEADERS,
     get_article_content,
     is_safe_article_url
 )
@@ -74,7 +75,7 @@ SourcesData = dict[str, dict[str, SourceConfig]]
 SetupResult = tuple[AIService, SearchService, datetime, SourcesData]
 SourceResult = tuple[Sources, str, str]
 
-MAX_ITEMS_PER_OUTLET_PER_RUN = int(os.getenv("MAX_ITEMS_PER_OUTLET_PER_RUN", "25"))
+MAX_ITEMS_PER_OUTLET_PER_RUN = int(os.getenv("MAX_ITEMS_PER_OUTLET_PER_RUN", "20"))
 SOURCES_PATH = Path(__file__).resolve().parent / "sources.json"
 FEED_TIMEOUT = (5, 20)
 FEED_ATTEMPTS = 2
@@ -202,7 +203,7 @@ def validate_feed(
         try:
             response = requests.get(
                 url,
-                headers={"User-Agent": "OsiPress/1.0"},
+                headers=REQUEST_HEADERS,
                 timeout=FEED_TIMEOUT,
             )
         except requests.RequestException as exception:

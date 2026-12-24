@@ -784,6 +784,7 @@ def get_visible_events() -> list[dict[str, Any]]:
         for country, source in (
             session.query(Countries.name, Sources)
             .join(Sources, Sources.country_id == Countries.id)
+            .filter(Sources.name.notin_(("Israel Hayom", "Maariv", "Arutz Sheva")))
             .order_by(Countries.name, Sources.name)
             .all()
         ):
@@ -1327,6 +1328,7 @@ def get_outlets_by_country() -> defaultdict[str, list[dict]]:
         rows = (
             session.query(Countries.name, Sources)
             .join(Sources, Sources.country_id == Countries.id)
+            .filter(Sources.name.notin_(("Israel Hayom", "Maariv", "Arutz Sheva")))
             .order_by(Countries.name, Sources.name)
             .all()
         )

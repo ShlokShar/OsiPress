@@ -57,7 +57,7 @@ def include_object(obj, name, type_, reflected, compare_to):
 
     if type_ == "index" and name in UNMANAGED_INDEXES:
         return False
-    if type_ == "table" and name == "alembic_version":
+    if type_ == "table" and name in {"alembic_version", "migration_0007_sources"}:
         return False
     return True
 

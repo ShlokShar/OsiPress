@@ -1,4 +1,9 @@
 [Iran]
+Shargh (شرق)
+Entekhab (انتخاب)
+Khabar Online (خبرآنلاین)
+Hamshahri (همشهری)
+Kayhan (کیهان)
 Masoud Pezeshkian
 Ali Khamenei
 Abbas Araghchi
@@ -8,6 +13,12 @@ Ebrahim Raisi
 Mohammad Javad Zarif
 
 [Israel]
+Haaretz (הארץ)
+N12 (Channel 12) (חדשות 12)
+Yedioth Ahronoth (ידיעות אחרונות)
+Srugim (סרוגים)
+Maariv (מעריב)
+Arutz Sheva (ערוץ 7)
 Benjamin Netanyahu
 Bezalel Smotrich
 Itamar Ben-Gvir

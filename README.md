@@ -17,11 +17,10 @@ Unless you read those languages, directly comparing that coverage is difficult.
 
 OsiPress (_Open Source Info Press_) shows what different countries' presses 
 are telling their own citizens. Right now it covers Iran and Israel through 
-six outlets:
+nine outlets:
 
-- **Iran** (Persian editions): Kayhan (right), Hamshahri (center), Shargh (left)
-- **Israel** (Hebrew editions): Israel Hayom (right-leaning), Yedioth 
-  Ahronoth (centrist), Haaretz (left-leaning)
+- **Iran** (Persian editions): Shargh, Entekhab, Khabar Online, Hamshahri, Kayhan
+- **Israel** (Hebrew editions): Haaretz, N12, Yedioth Ahronoth, Srugim
 
 Twice a day, OsiPress checks each outlet’s most recent articles. Each 
 article includes:
@@ -72,7 +71,7 @@ The script runs twice a day. It:
 
 Feed GUIDs identify items already seen by each outlet; existing article URLs
 are also reused. New political items are processed newest first, up to
-`MAX_ITEMS_PER_OUTLET_PER_RUN` (default 25). Items above the cap remain eligible
+`MAX_ITEMS_PER_OUTLET_PER_RUN` (default 20). Items above the cap remain eligible
 for the next run. Pending items retain their feed details until processed or
 classified as non-political, including when they disappear from the feed.
 Failures are logged and do not stop other items or feeds. An

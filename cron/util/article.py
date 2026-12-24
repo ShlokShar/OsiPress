@@ -10,6 +10,11 @@ import trafilatura
 MAX_REDIRECTS = 5
 MAX_ARTICLE_BYTES = 5 * 1024 * 1024
 REQUEST_TIMEOUT = (5, 20)
+REQUEST_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "he-IL,he;q=0.9,en;q=0.8",
+}
 
 def is_safe_article_url(url: str) -> bool:
     """
@@ -51,8 +56,6 @@ def fetch_safe_article(url: str) -> bytes:
     """
 
     current_url = url
-    headers = {"User-Agent": "OsiPress/1.0"}
-
     with requests.Session() as session:
         for _ in range(MAX_REDIRECTS + 1):
             if not is_safe_article_url(current_url):
@@ -63,7 +66,7 @@ def fetch_safe_article(url: str) -> bytes:
             response = session.get(
                 current_url,
                 allow_redirects=False,
-                headers=headers,
+                headers=REQUEST_HEADERS,
                 stream=True,
                 timeout=REQUEST_TIMEOUT,
             )
