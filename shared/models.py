@@ -1399,8 +1399,9 @@ def get_latest_headline_by_outlet(
 def get_day_articles(
     target_date: Optional[date] = None,
     fallback_days: int = 3,
+    all_runs: bool = False,
 ) -> tuple[Optional[date], list[dict]]:
-    """Return every article observed on a day, newest first.
+    """Return a day's articles from its latest run or from all runs.
 
     This feeds the All today view, which lists each outlet's coverage without
     grouping it into events.
@@ -1425,6 +1426,23 @@ def get_day_articles(
                     .join(Articles, Articles.source_id == Sources.id)
                     .filter(Articles.captured_at >= start, Articles.captured_at < end)
                     .order_by(Articles.captured_at.desc())
+                    .all()
+                )
+            elif all_runs:
+                article_ids = (
+                    session.query(ArticleAppearances.article_id)
+                    .join(IngestionRuns, IngestionRuns.id == ArticleAppearances.run_id)
+                    .filter(IngestionRuns.status == 'succeeded',
+                            IngestionRuns.started_at >= start,
+                            IngestionRuns.started_at < end)
+                )
+                rows = (
+                    session.query(Countries.name, Sources.name, Sources.political_leaning, Articles)
+                    .join(Sources, Sources.country_id == Countries.id)
+                    .join(Articles, Articles.source_id == Sources.id)
+                    .filter(Articles.id.in_(article_ids))
+                    .order_by(func.coalesce(Articles.published_at, Articles.captured_at).desc(),
+                              Articles.id.desc())
                     .all()
                 )
             if not rows:

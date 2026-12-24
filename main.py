@@ -203,7 +203,7 @@ def today():
     all_today = []
     if stories == "all":
         day_for_articles, rows = get_day_articles(
-            fallback_days=MAX_FALLBACK_DAYS
+            fallback_days=MAX_FALLBACK_DAYS, all_runs=True
         )
         day = day_for_articles
         all_today = all_today_view(rows)
