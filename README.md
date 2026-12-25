@@ -70,9 +70,12 @@ The script runs twice a day. It:
 7. publishes a daily appearance for that article in an atomic ingestion run
 
 Feed GUIDs identify items already seen by each outlet; existing article URLs
-are also reused. New political items are processed newest first, up to
-`MAX_ITEMS_PER_OUTLET_PER_RUN` (default 20). Items above the cap remain eligible
-for the next run. Pending items retain their feed details until processed or
+are also reused. Untried items are considered newest first; previously failed
+items are retried in order of their last attempt. Each outlet can save up to
+`MAX_ITEMS_PER_OUTLET_PER_RUN` (default 20), with at most twice that many full
+processing attempts and `MAX_CLASSIFICATIONS_PER_OUTLET_PER_RUN` (default 40)
+headline classifications per run. Deferred items remain eligible for the next
+run. Pending items retain their feed details until processed or
 classified as non-political, including when they disappear from the feed.
 Failures are logged and do not stop other items or feeds. An
 empty run does not replace the latest published edition. Article URLs and

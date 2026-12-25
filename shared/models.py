@@ -330,6 +330,7 @@ class PendingItem(Base):
     headline: Mapped[str] = mapped_column(Text)
     published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     political: Mapped[bool] = mapped_column(default=False, server_default=text('false'))
+    last_attempted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 def get_seen_items(outlet_id: int, guids: list[str]) -> tuple[set[str], bool]:
@@ -350,25 +351,29 @@ def get_feed_pending(outlet_id: int, guids: set[str]):
         ).all()}
 
 
-def get_pending_items(outlet_id: int, excluded_guids: set[str]):
+def get_pending_items(outlet_id: int, excluded_guids: set[str], before: datetime):
     minimum = datetime.min.replace(tzinfo=timezone.utc)
     published = func.coalesce(PendingItem.published_at, minimum)
+    attempted = func.coalesce(PendingItem.last_attempted_at, minimum)
     cursor = None
     while True:
         with SessionLocal() as session:
             query = session.query(PendingItem).filter(
                 PendingItem.outlet_id == outlet_id,
                 PendingItem.guid.notin_(excluded_guids),
+                (PendingItem.last_attempted_at.is_(None) | (PendingItem.last_attempted_at < before)),
             )
             if cursor is not None:
-                last_time, last_guid = cursor
-                query = query.filter((published < last_time) |
-                                     ((published == last_time) & (PendingItem.guid > last_guid)))
-            batch = query.order_by(published.desc(), PendingItem.guid).limit(100).all()
+                last_attempt, last_time, last_guid = cursor
+                query = query.filter((attempted > last_attempt) |
+                                     ((attempted == last_attempt) & (published < last_time)) |
+                                     ((attempted == last_attempt) & (published == last_time) &
+                                      (PendingItem.guid > last_guid)))
+            batch = query.order_by(attempted, published.desc(), PendingItem.guid).limit(100).all()
         if not batch:
             return
         last = batch[-1]
-        cursor = (last.published_at or minimum, last.guid)
+        cursor = (last.last_attempted_at or minimum, last.published_at or minimum, last.guid)
         yield from batch
 
 
@@ -385,6 +390,13 @@ def mark_pending_political(outlet_id, guid):
     with SessionLocal() as session:
         pending = session.get(PendingItem, (outlet_id, guid))
         pending.political = True
+        session.commit()
+
+
+def mark_pending_attempted(outlet_id, guid, attempted_at):
+    with SessionLocal() as session:
+        pending = session.get(PendingItem, (outlet_id, guid))
+        pending.last_attempted_at = attempted_at
         session.commit()
 
 

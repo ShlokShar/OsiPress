@@ -56,6 +56,7 @@ from shared.models import (
     get_feed_pending,
     queue_item,
     mark_pending_political,
+    mark_pending_attempted,
     mark_item_seen,
     save_outlet_run_log,
     stage_appearance,
@@ -76,6 +77,7 @@ SetupResult = tuple[AIService, SearchService, datetime, SourcesData]
 SourceResult = tuple[Sources, str, str]
 
 MAX_ITEMS_PER_OUTLET_PER_RUN = int(os.getenv("MAX_ITEMS_PER_OUTLET_PER_RUN", "20"))
+MAX_CLASSIFICATIONS_PER_OUTLET_PER_RUN = int(os.getenv("MAX_CLASSIFICATIONS_PER_OUTLET_PER_RUN", "40"))
 SOURCES_PATH = Path(__file__).resolve().parent / "sources.json"
 FEED_TIMEOUT = (5, 20)
 FEED_ATTEMPTS = 2
@@ -351,8 +353,12 @@ def provider_request(provider, operation, items):
         return {}, {item['id']: type(exception).__name__ for item in items}
 
 
-def classified_items(items, source_id, seen, provider, country, executor):
+CLASSIFICATION_DEFERRED = object()
+
+
+def classified_items(items, source_id, seen, provider, country, executor, limit=None):
     iterator = iter(items)
+    classified = 0
     while True:
         pending = []
         for _ in range(6):
@@ -360,26 +366,32 @@ def classified_items(items, source_id, seen, provider, country, executor):
             if not batch:
                 break
             candidates = {}
+            deferred = set()
             for entry, guid, normalized, _, item_pending in batch:
                 known = item_pending is None and (guid in seen or normalized in seen)
                 if not known and not (item_pending and item_pending.political) and (getattr(entry, 'title', '') or '').strip():
                     item_id = hashlib.sha256(f'{source_id}:{guid}'.encode()).hexdigest()
-                    candidates.setdefault(item_id, {'id': item_id, 'headline': entry.title, 'country': country})
+                    if item_id not in candidates:
+                        if limit is not None and classified >= limit:
+                            deferred.add(item_id)
+                        else:
+                            candidates[item_id] = {'id': item_id, 'headline': entry.title, 'country': country}
+                            classified += 1
             future = executor.submit(provider_request, provider, 'classify', list(candidates.values())) if candidates else None
-            pending.append((batch, future))
+            pending.append((batch, future, deferred))
         if not pending:
             return
-        completed = [(batch, future.result() if future else ({}, {})) for batch, future in pending]
-        for batch, (results, failures) in completed:
+        completed = [(batch, future.result() if future else ({}, {}), deferred) for batch, future, deferred in pending]
+        for batch, (results, failures), deferred in completed:
             provider.item_errors = failures
             for item in batch:
                 item_id = hashlib.sha256(f'{source_id}:{item[1]}'.encode()).hexdigest()
-                yield (*item, results.get(item_id))
+                yield (*item, CLASSIFICATION_DEFERRED if item_id in deferred else results.get(item_id))
 
 
 def main() -> None:
-    if MAX_ITEMS_PER_OUTLET_PER_RUN < 1:
-        raise ValueError("MAX_ITEMS_PER_OUTLET_PER_RUN must be positive")
+    if MAX_ITEMS_PER_OUTLET_PER_RUN < 1 or MAX_CLASSIFICATIONS_PER_OUTLET_PER_RUN < 1:
+        raise ValueError("Ingestion limits must be positive")
 
     ai_service, vector_service, run_time, data = setup()
     article_provider = ArticleProvider(provider='openai')
@@ -452,7 +464,7 @@ def main() -> None:
                     feed_guids = {guid for _, guid, _, _ in items}
                     feed_pending = get_feed_pending(source_object.id, feed_guids)
                     def queued_items():
-                        for pending in get_pending_items(source_object.id, feed_guids):
+                        for pending in get_pending_items(source_object.id, feed_guids, run_time):
                             entry = SimpleNamespace(
                                 link=pending.link, title=pending.headline,
                                 published_parsed=(pending.published_at.utctimetuple()
@@ -461,19 +473,26 @@ def main() -> None:
                             yield (entry, pending.guid, normalize_article_url(pending.link),
                                    pending.published_at, pending)
                     minimum = datetime.min.replace(tzinfo=timezone.utc)
-                    items.sort(key=lambda item: item[3] or minimum, reverse=True)
+                    maximum = datetime.max.replace(tzinfo=timezone.utc)
+                    def priority(item):
+                        pending = item[4]
+                        return (getattr(pending, 'last_attempted_at', None) or minimum,
+                                maximum - (item[3] or minimum), item[1])
                     feed_items = ((entry, guid, normalized, published_at, feed_pending.get(guid))
                                   for entry, guid, normalized, published_at in items)
+                    feed_items = sorted(feed_items, key=priority)
                     ordered_items = heapq.merge(feed_items, queued_items(),
-                                                key=lambda item: item[3] or minimum,
-                                                reverse=True)
+                                                key=priority)
                     position = 0
                     accepted = 0
+                    attempts = 0
+                    attempt_deferred = 0
+                    classification_deferred = 0
                     keys = set()
                     ready = []
                     pending_batches = []
                     def flush_articles():
-                        nonlocal successful_sources
+                        nonlocal accepted, successful_sources
                         batch = ready[:]
                         ready.clear()
                         inputs = []
@@ -490,6 +509,7 @@ def main() -> None:
                                                     item_position, content, datetime.now(timezone.utc))
                                 inputs.append({'id': item_id, 'headline': item_entry.title, 'text': content, 'country': country})
                             except Exception as exception:
+                                accepted -= 1
                                 add_log(f'{country} / {source_name}: article fetch failed ({type(exception).__name__}): {exception}')
                         if not inputs:
                             return
@@ -498,17 +518,19 @@ def main() -> None:
                         if len(pending_batches) >= 6:
                             finish_batch()
                     def finish_batch():
-                        nonlocal successful_sources
+                        nonlocal accepted, successful_sources
                         future, inputs, fetched = pending_batches.pop(0)
                         results, failures = future.result()
                         for item in inputs:
                             item_id = item['id']
                             result = results.get(item_id)
                             if result is None:
+                                accepted -= 1
                                 reason = failures.get(item_id, 'missing output')
                                 add_log(f'{country} / {source_name}: article processing failed ({reason})')
                                 continue
                             item_entry, item_guid, item_normalized, item_position, content, fetched_at = fetched[item_id]
+                            saved = False
                             try:
                                 processed = result.article
                                 overview = f'{result.headline.translated_headline}:{processed.summary}'
@@ -533,6 +555,7 @@ def main() -> None:
                                              'run_id': run_id, 'first_seen': run_time},
                                     raw_text=content, fetched_at=fetched_at,
                                 )
+                                saved = True
                                 stage_pending_item(source_object.id, item_guid, article.id, run_id, run_time)
                                 upsert_article(article, vector_service)
                                 if stage_appearance(run_id, source_object.id, article.id, item_position):
@@ -542,14 +565,18 @@ def main() -> None:
                                     complete_pending_item(source_object.id, item_guid)
                                 log.processed += 1
                             except Exception as exception:
+                                if not saved:
+                                    accepted -= 1
                                 add_log(f'{country} / {source_name}: item failed ({type(exception).__name__}): {exception}')
                     for entry, guid, normalized, published_at, pending, classification in classified_items(
-                        ordered_items, source_object.id, seen, article_provider, country, executor
+                        ordered_items, source_object.id, seen, article_provider, country, executor,
+                        limit=MAX_CLASSIFICATIONS_PER_OUTLET_PER_RUN,
                     ):
                         if guid in feed_guids:
                             if guid in keys:
                                 continue
                             keys.add(guid)
+                        reserved = False
                         try:
                             link = getattr(entry, "link", "")
                             article = None
@@ -591,8 +618,12 @@ def main() -> None:
                                 queue_item(source_object.id, guid, run_id, run_time, link,
                                            getattr(entry, 'title', '') or '', published_at)
                             if not retrying:
+                                if classification is CLASSIFICATION_DEFERRED:
+                                    classification_deferred += 1
+                                    continue
                                 log.cheap_pass_calls += 1
                                 if classification is None:
+                                    mark_pending_attempted(source_object.id, guid, datetime.now(timezone.utc))
                                     item_id = hashlib.sha256(f'{source_object.id}:{guid}'.encode()).hexdigest()
                                     reason = getattr(article_provider, 'item_errors', {}).get(item_id, 'missing output')
                                     add_log(f"{country} / {source_name}: headline classification failed ({reason})")
@@ -606,9 +637,21 @@ def main() -> None:
                                 mark_pending_political(source_object.id, guid)
                             log.political += 1
                             if accepted >= MAX_ITEMS_PER_OUTLET_PER_RUN:
+                                if ready:
+                                    flush_articles()
+                                while pending_batches:
+                                    finish_batch()
+                            if accepted >= MAX_ITEMS_PER_OUTLET_PER_RUN:
                                 log.skipped_by_cap += 1
                                 continue
+                            if attempts >= 2 * MAX_ITEMS_PER_OUTLET_PER_RUN:
+                                log.skipped_by_cap += 1
+                                attempt_deferred += 1
+                                continue
+                            mark_pending_attempted(source_object.id, guid, datetime.now(timezone.utc))
+                            attempts += 1
                             accepted += 1
+                            reserved = True
                             if article is None:
                                 log.full_pass_calls += 1
                                 ready.append((entry, guid, normalized, position))
@@ -626,13 +669,19 @@ def main() -> None:
                                 complete_pending_item(source_object.id, guid)
                             log.processed += 1
                         except Exception as exception:
+                            if reserved:
+                                accepted -= 1
                             add_log(f"{country} / {source_name}: item failed ({type(exception).__name__}): {exception}")
                     if ready:
                         flush_articles()
                     while pending_batches:
                         finish_batch()
-                    if log.skipped_by_cap:
-                        add_log(f"{country} / {source_name}: cap hit; {log.skipped_by_cap} political items deferred")
+                    if log.skipped_by_cap > attempt_deferred:
+                        add_log(f"{country} / {source_name}: cap hit; {log.skipped_by_cap - attempt_deferred} political items deferred")
+                    if attempt_deferred:
+                        add_log(f"{country} / {source_name}: attempt limit hit; {attempt_deferred} political items deferred")
+                    if classification_deferred:
+                        add_log(f"{country} / {source_name}: classification limit hit; {classification_deferred} items deferred")
                 except Exception as exception:
                     add_log(f"{country} / {source_name}: feed failed ({type(exception).__name__}): {exception}")
                 finally:
@@ -643,7 +692,7 @@ def main() -> None:
                     log.output_tokens = ai_service.output_tokens + article_provider.output_tokens - output_start
                     try:
                         if save_outlet_run_log(log):
-                            add_log(f"WARNING: {country} / {source_name}: cap hit for three consecutive runs")
+                            add_log(f"WARNING: {country} / {source_name}: cap or attempt limit hit for three consecutive runs")
                     except Exception as exception:
                         add_log(f"{country} / {source_name}: run log failed ({type(exception).__name__}): {exception}")
 
