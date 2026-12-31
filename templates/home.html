@@ -1,6 +1,15 @@
 {% extends 'base.html' %}
 {% import 'macros/osi.html' as osi %}
 
+{% block head %}
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://osipress.com/">
+<meta property="og:title" content="OsiPress | See what the rest of the world sees">
+<meta property="og:description" content="Read what news outlets in other countries publish for their own readers, translated into English.">
+<meta property="og:image" content="https://osipress.com/static/img/osipress-social.png">
+<meta name="twitter:card" content="summary_large_image">
+{% endblock %}
+
 {% block page %}
 <section class="osi-hero">
     <div class="osi-hero-inner">
