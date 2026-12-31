@@ -1,3 +1,4 @@
+import re
 from urllib.parse import (
     parse_qsl,
     urlencode,
@@ -48,6 +49,15 @@ def normalize_article_url(url: str) -> str:
     path = parsed.path or "/"
     if path != "/":
         path = path.rstrip("/")
+
+    if hostname in {"haaretz.co.il", "www.haaretz.co.il"}:
+        article_id = re.search(r"(?:^|/)([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$", path, re.IGNORECASE)
+        if article_id:
+            return f"https://www.haaretz.co.il/article/{article_id.group(1).lower()}"
+    if hostname in {"kayhan.ir", "www.kayhan.ir"}:
+        article_id = re.match(r"^/fa/news/(\d+)(?:/|$)", path)
+        if article_id:
+            return f"https://kayhan.ir/fa/news/{article_id.group(1)}"
 
     query = urlencode(
         [

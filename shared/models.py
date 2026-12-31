@@ -2,6 +2,7 @@
 from collections import defaultdict
 import hashlib
 import os
+import re
 from datetime import (
     date,
     datetime,
@@ -552,12 +553,42 @@ def find_article_by_url(
         if article:
             return article
 
-        article = (
-            session.query(Articles)
-            .filter(Articles.link == original_url)
-            .order_by(Articles.id)
-            .first()
-        )
+        article = None
+        prefix = "https://www.haaretz.co.il/article/"
+        if normalized_url.startswith(prefix):
+            article_id = normalized_url.removeprefix(prefix)
+            if re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", article_id):
+                article = (
+                    session.query(Articles)
+                    .join(Sources, Sources.id == Articles.source_id)
+                    .filter(
+                        Sources.name == "Haaretz",
+                        Articles.link.op("~*")(f"/{article_id}([/?#]|$)"),
+                    )
+                    .order_by(Articles.captured_at, Articles.id)
+                    .first()
+                )
+        kayhan_prefix = "https://kayhan.ir/fa/news/"
+        if not article and normalized_url.startswith(kayhan_prefix):
+            article_id = normalized_url.removeprefix(kayhan_prefix)
+            if article_id.isascii() and article_id.isdigit():
+                article = (
+                    session.query(Articles)
+                    .join(Sources, Sources.id == Articles.source_id)
+                    .filter(
+                        Sources.name == "Kayhan",
+                        Articles.link.op("~*")(f"/fa/news/{article_id}([/?#]|$)"),
+                    )
+                    .order_by(Articles.captured_at, Articles.id)
+                    .first()
+                )
+        if not article:
+            article = (
+                session.query(Articles)
+                .filter(Articles.link == original_url)
+                .order_by(Articles.id)
+                .first()
+            )
         if not article:
             return None
 
