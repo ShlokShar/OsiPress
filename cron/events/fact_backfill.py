@@ -4,6 +4,7 @@ from qdrant_client import models
 from sqlalchemy.dialects.postgresql import insert
 
 from cron.ai.article_provider import ArticleProvider
+from cron.ai.schemas import NeutralFact
 from cron.util.article import get_article_content
 from cron.util.backfill_vectors import (
     FACT_VECTOR,
@@ -46,7 +47,9 @@ def backfill_facts() -> int:
             inputs = []
             fetched = {}
             for article in batch:
-                if (article.neutral_fact or {}).get('fact'):
+                if article.unclusterable:
+                    continue
+                if NeutralFact.reject_refusals((article.neutral_fact or {}).get('fact')):
                     continue
                 try:
                     content = get_article_content(article.link)
@@ -60,7 +63,9 @@ def backfill_facts() -> int:
             results = provider.process('process', inputs) if inputs else {}
 
             for article in batch:
-                fact = (article.neutral_fact or {}).get('fact')
+                if article.unclusterable:
+                    continue
+                fact = NeutralFact.reject_refusals((article.neutral_fact or {}).get('fact'))
                 if not fact:
                     item_id = str(article.id)
                     result = results.get(item_id)
@@ -69,7 +74,7 @@ def backfill_facts() -> int:
                         add_log(f'fact backfill article {article.id}: processing failed ({reason})')
                         continue
                     content, fetched_at = fetched[item_id]
-                    fact_data = result.article.neutral_fact.model_dump()
+                    fact_data = result.article.neutral_fact.model_dump(by_alias=True)
                     with SessionLocal() as session:
                         stored = session.get(Articles, article.id)
                         stored.neutral_fact = fact_data
@@ -78,6 +83,8 @@ def backfill_facts() -> int:
                         session.commit()
                     article.neutral_fact = fact_data
                     fact = fact_data['fact']
+                    if not fact:
+                        continue
                 try:
                     record = client.retrieve(
                         COLLECTION,

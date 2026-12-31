@@ -7,6 +7,7 @@ from fastembed import SparseTextEmbedding
 from qdrant_client import QdrantClient, models
 from sqlalchemy import select
 
+from cron.ai.schemas import NeutralFact
 from shared.database import SessionLocal
 from shared.models import Articles
 from shared.search_service import (
@@ -108,7 +109,9 @@ def build_points(
         if dense is None:
             dense = search_service.embed(text)
 
-        fact = (article.neutral_fact or {}).get("fact")
+        fact = NeutralFact.reject_refusals((article.neutral_fact or {}).get("fact"))
+        if article.unclusterable:
+            fact = None
         vectors = {
             "dense": list(dense),
             "sparse": models.SparseVector(

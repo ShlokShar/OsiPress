@@ -24,6 +24,7 @@ from sqlalchemy import func, tuple_
 
 from cron.ai.service import AIService
 from cron.ai.article_provider import ArticleProvider
+from cron.ai.schemas import NeutralFact
 from cron.events.cluster import EventClusterer, ReplayArticle
 from cron.events.config import EVENTS_COLLECTION
 from cron.events.vector_store import EventVectorStore
@@ -38,6 +39,7 @@ from cron.util.url import normalize_article_url, normalize_item_guid
 from shared.database import SessionLocal
 from shared.models import (
     Articles,
+    ArticleText,
     ArticleAppearances,
     ArticleEvents,
     Countries,
@@ -290,10 +292,10 @@ def cluster_new_article(
     country: str,
 ) -> bool:
     try:
-        fact = (article.neutral_fact or {}).get("fact")
+        fact = NeutralFact.reject_refusals((article.neutral_fact or {}).get("fact"))
         vectors = clusterer.vectors.article_vectors([article.id])
         vector = vectors.get(article.id)
-        if not fact or not vector:
+        if article.unclusterable or not fact or not vector:
             add_log(
                 f"event clustering skipped article {article.id}: "
                 f"missing fact vector"
@@ -351,6 +353,37 @@ def provider_request(provider, operation, items):
         return results, dict(getattr(provider, 'item_errors', {}))
     except Exception as exception:
         return {}, {item['id']: type(exception).__name__ for item in items}
+
+
+def retry_missing_fact(article, pending, provider, country):
+    with SessionLocal() as session:
+        stored = session.query(Articles).filter_by(id=article.id).with_for_update().one()
+        if stored.unclusterable or (stored.neutral_fact or {}).get('fact'):
+            return stored
+        if stored.fact_retry_started:
+            stored.unclusterable = True
+            session.commit()
+            session.refresh(stored)
+            return stored
+        stored.fact_retry_started = True
+        session.commit()
+        stored_text = session.get(ArticleText, article.id)
+        source = pending.description or (stored_text.raw_text if stored_text else pending.headline)
+    item_id = str(article.id)
+    results, failures = provider_request(provider, 'process', [{
+        'id': item_id, 'headline': pending.headline, 'text': source, 'country': country,
+    }])
+    result = results.get(item_id)
+    fact = result.article.neutral_fact.model_dump(by_alias=True) if result else {'fact': None}
+    if not result:
+        add_log(f'fact retry failed for article {article.id}: {failures.get(item_id, "missing output")}')
+    with SessionLocal() as session:
+        stored = session.get(Articles, article.id)
+        stored.neutral_fact = fact
+        stored.unclusterable = not bool(fact.get('fact'))
+        session.commit()
+        session.refresh(stored)
+        return stored
 
 
 CLASSIFICATION_DEFERRED = object()
@@ -457,7 +490,8 @@ def main() -> None:
                             try:
                                 queue_item(source_object.id, guid, run_id, run_time,
                                            getattr(entry, 'link', ''),
-                                           getattr(entry, 'title', '') or '', published_at)
+                                           getattr(entry, 'title', '') or '', published_at,
+                                           getattr(entry, 'summary', '') or '')
                             except Exception as exception:
                                 add_log(f"{country} / {source_name}: could not queue item "
                                         f"({type(exception).__name__}): {exception}")
@@ -467,6 +501,7 @@ def main() -> None:
                         for pending in get_pending_items(source_object.id, feed_guids, run_time):
                             entry = SimpleNamespace(
                                 link=pending.link, title=pending.headline,
+                                summary=getattr(pending, 'description', None) or '',
                                 published_parsed=(pending.published_at.utctimetuple()
                                                   if pending.published_at else None),
                             )
@@ -502,11 +537,16 @@ def main() -> None:
                             try:
                                 if not is_safe_article_url(item_entry.link):
                                     raise ValueError('Unsafe article URL')
-                                content = get_article_content(item_entry.link)
-                                if content == 'empty article.':
-                                    raise ValueError('Empty article')
+                                try:
+                                    content = get_article_content(item_entry.link)
+                                except Exception as exception:
+                                    add_log(f'{country} / {source_name}: article fetch failed ({type(exception).__name__}): {exception}')
+                                    content = ''
+                                body_available = bool(content and content.strip() and content != 'empty article.')
+                                if not body_available:
+                                    content = getattr(item_entry, 'summary', '') or item_entry.title
                                 fetched[item_id] = (item_entry, item_guid, item_normalized,
-                                                    item_position, content, datetime.now(timezone.utc))
+                                                    item_position, content, datetime.now(timezone.utc), body_available)
                                 inputs.append({'id': item_id, 'headline': item_entry.title, 'text': content, 'country': country})
                             except Exception as exception:
                                 accepted -= 1
@@ -529,7 +569,7 @@ def main() -> None:
                                 reason = failures.get(item_id, 'missing output')
                                 add_log(f'{country} / {source_name}: article processing failed ({reason})')
                                 continue
-                            item_entry, item_guid, item_normalized, item_position, content, fetched_at = fetched[item_id]
+                            item_entry, item_guid, item_normalized, item_position, content, fetched_at, body_available = fetched[item_id]
                             saved = False
                             try:
                                 processed = result.article
@@ -542,18 +582,18 @@ def main() -> None:
                                 article = Articles(
                                     source_id=source_object.id, headline=item_entry.title,
                                     translated_headline=result.headline.translated_headline,
-                                    link=item_entry.link, summary=processed.summary,
-                                    references_original=processed.references,
-                                    references_translated=result.translated_references,
+                                    link=item_entry.link, summary=processed.summary if body_available else 'This article could not be summarized.',
+                                    references_original=processed.references if body_available else [],
+                                    references_translated=result.translated_references if body_available else [],
                                     tags=processed.tags, embedding=vector,
                                     published_at=item_published_at(item_entry),
-                                    neutral_fact=processed.neutral_fact.model_dump(), captured_at=run_time,
+                                    neutral_fact=processed.neutral_fact.model_dump(by_alias=True), captured_at=run_time,
                                 )
                                 article = add_canonical_article(
                                     article, item_normalized,
                                     pending={'outlet_id': source_object.id, 'guid': item_guid,
                                              'run_id': run_id, 'first_seen': run_time},
-                                    raw_text=content, fetched_at=fetched_at,
+                                    raw_text=content if body_available else None, fetched_at=fetched_at,
                                 )
                                 saved = True
                                 stage_pending_item(source_object.id, item_guid, article.id, run_id, run_time)
@@ -561,7 +601,7 @@ def main() -> None:
                                 if stage_appearance(run_id, source_object.id, article.id, item_position):
                                     if not entries:
                                         successful_sources += 1
-                                if not EVENT_CLUSTERING_ENABLED:
+                                if not EVENT_CLUSTERING_ENABLED and (article.neutral_fact or {}).get('fact'):
                                     complete_pending_item(source_object.id, item_guid)
                                 log.processed += 1
                             except Exception as exception:
@@ -616,7 +656,8 @@ def main() -> None:
 
                             if pending is None:
                                 queue_item(source_object.id, guid, run_id, run_time, link,
-                                           getattr(entry, 'title', '') or '', published_at)
+                                           getattr(entry, 'title', '') or '', published_at,
+                                           getattr(entry, 'summary', '') or '')
                             if not retrying:
                                 if classification is CLASSIFICATION_DEFERRED:
                                     classification_deferred += 1
@@ -659,13 +700,15 @@ def main() -> None:
                                 if len(ready) == article_provider.batch_size:
                                     flush_articles()
                                 continue
+                            if pending and pending.run_id != run_id and not article.unclusterable and not (article.neutral_fact or {}).get('fact'):
+                                article = retry_missing_fact(article, pending, article_provider, country)
                             stage_pending_item(source_object.id, guid, article.id, run_id, run_time)
                             upsert_article(article, vector_service)
                             if stage_appearance(run_id, source_object.id, article.id, position):
                                 position += 1
                                 if not entries:
                                     successful_sources += 1
-                            if not EVENT_CLUSTERING_ENABLED:
+                            if article.unclusterable or (not EVENT_CLUSTERING_ENABLED and (article.neutral_fact or {}).get('fact')):
                                 complete_pending_item(source_object.id, guid)
                             log.processed += 1
                         except Exception as exception:

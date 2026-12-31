@@ -101,7 +101,7 @@ def fact_for(article: EvalArticle, service: AIService) -> str:
     parsed = service.summarize(article.headline, content)
     if not parsed:
         raise ValueError(f"article {article.id} could not be summarized")
-    return parsed.neutral_fact.fact
+    return parsed.neutral_fact.fact_line
 
 
 def best_threshold(scores: list[tuple[float, bool]]) -> dict:

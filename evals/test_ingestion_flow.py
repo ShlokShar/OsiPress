@@ -42,7 +42,7 @@ def run_feed(monkeypatch, entries, info, pending=None, fetch=None, cap=1, upsert
                 item_entry = next(entry for entry in entries if entry.title == item['headline'])
                 result = info(item_entry)
                 if result:
-                    fact = SimpleNamespace(model_dump=lambda: result[9])
+                    fact = SimpleNamespace(model_dump=lambda **kwargs: result[9])
                     output[item['id']] = SimpleNamespace(
                         headline=SimpleNamespace(translated_headline=result[1]),
                         article=SimpleNamespace(summary=result[3], references=result[4],
@@ -66,10 +66,10 @@ def run_feed(monkeypatch, entries, info, pending=None, fetch=None, cap=1, upsert
     monkeypatch.setattr(ingestion, 'get_pending_items', lambda outlet, guids, before: (
         item for guid, (item, _) in queued.items() if guid not in guids
     ))
-    def queue(outlet, guid, run_id, first_seen, link, headline, published_at):
+    def queue(outlet, guid, run_id, first_seen, link, headline, published_at, description=None):
         queued.setdefault(guid, (SimpleNamespace(guid=guid, link=link, headline=headline,
                                                  published_at=published_at, political=False,
-                                                 article_id=None), None))
+                                                 article_id=None, description=description, run_id=run_id), None))
     monkeypatch.setattr(ingestion, 'queue_item', queue)
     monkeypatch.setattr(ingestion, 'mark_pending_political', lambda outlet, guid: setattr(queued[guid][0], 'political', True))
     monkeypatch.setattr(ingestion, 'mark_pending_attempted', lambda outlet, guid, at: setattr(queued[guid][0], 'last_attempted_at', at))
@@ -110,14 +110,14 @@ def test_failed_and_deferred_items_remain_unseen(monkeypatch):
     assert (log.new_items, log.political, log.processed, log.skipped_by_cap) == (3, 2, 0, 0)
 
 
-def test_empty_fetch_does_not_use_cap(monkeypatch):
+def test_empty_fetch_uses_headline_fallback(monkeypatch):
     def info(item, *args, **kwargs):
         return (item.title, item.title, item.link, 'summary', [], [], [], None, None, {'fact': 'fact'})
 
     seen, log = run_feed(monkeypatch, [entry('deferred', 1), entry('success', 2), entry('empty', 3)],
                          info, fetch=lambda url: 'empty article.' if url.endswith('/empty') else 'article')
-    assert seen == ['success']
-    assert (log.processed, log.skipped_by_cap) == (1, 1)
+    assert seen == ['empty']
+    assert (log.processed, log.skipped_by_cap) == (1, 2)
 
 
 def test_processing_failure_does_not_use_cap(monkeypatch):
@@ -139,7 +139,7 @@ def test_batch_failures_release_slots_without_exceeding_cap(monkeypatch):
     seen, log = run_feed(monkeypatch, entries, info, cap=20,
                          fetch=lambda url: 'empty article.' if url.endswith(('-25', '-24', '-23')) else 'article')
     assert len(seen) == 20
-    assert (log.processed, log.skipped_by_cap) == (20, 2)
+    assert (log.processed, log.skipped_by_cap) == (20, 5)
 
 
 def test_attempt_limit_defers_backlog_when_every_fetch_fails(monkeypatch):
@@ -210,9 +210,10 @@ def test_empty_headline_is_a_retryable_failure():
 
 def test_pending_article_missing_from_feed_is_retried_without_reclassification(monkeypatch):
     article = SimpleNamespace(id=42, link='https://example.com/missing', headline='sport',
-                              published_at=None, captured_at=datetime.now(timezone.utc))
+                              published_at=None, captured_at=datetime.now(timezone.utc),
+                              neutral_fact={'fact': 'fact'}, unclusterable=False)
     item = SimpleNamespace(guid='opaque-guid', link=article.link, headline=article.headline,
-                           published_at=None, political=True, article_id=article.id)
+                           published_at=None, political=True, article_id=article.id, run_id=0)
     seen, log = run_feed(monkeypatch, [], lambda *args, **kwargs: None,
                          pending=[(item, article)])
     assert seen == ['opaque-guid']

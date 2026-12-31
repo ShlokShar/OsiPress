@@ -82,7 +82,7 @@ def test_article_output_validates_references_individually():
     item = {
         'id': 'a',
         'headline': {'dates': [], 'translated_headline': 'Headline'},
-        'article': {'dates': [], 'references': ['exact quote'],
+        'article': {'has_factual_content': True, 'dates': [], 'references': ['exact quote'],
                     'references_for_translation': ['exact quote'], 'references_dates': [[]],
                     'tags': [], 'summary': 'Summary',
                     'neutral_fact': {'actors': [], 'action': 'announced', 'target': None,
@@ -129,7 +129,7 @@ def test_rate_limit_retries_with_backoff(monkeypatch):
 def test_bad_reference_dropped_and_mixed_script_rejected():
     item = {
         'id': 'a', 'headline': {'dates': [], 'translated_headline': 'Headline'},
-        'article': {'dates': [], 'references': ['missing quote', 'valid quote'],
+        'article': {'has_factual_content': True, 'dates': [], 'references': ['missing quote', 'valid quote'],
                     'references_for_translation': ['missing quote', 'valid quote'],
                     'references_dates': [[], []], 'tags': [], 'summary': 'Summary',
                     'neutral_fact': {'actors': [], 'action': 'announced', 'target': None,

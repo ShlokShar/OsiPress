@@ -209,13 +209,14 @@ class ArticleProvider:
         item = ProcessedItem.model_validate(value)
         item._dropped = dropped
         article = item.article
-        english = [item.headline.translated_headline, article.summary, article.neutral_fact.fact,
+        if source['text'].strip() == source.get('headline', '').strip():
+            article.has_factual_content = False
+            article.neutral_fact.fact_line = None
+        english = [item.headline.translated_headline, article.summary, article.neutral_fact.fact_line or '',
                    article.neutral_fact.action, article.neutral_fact.target or '', article.neutral_fact.location or '',
                    article.neutral_fact.date or '', *article.neutral_fact.actors]
         if any(re.search(r'[\u0590-\u05ff\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]', field) for field in english):
             raise ValueError('English output contains Persian or Hebrew characters')
-        if not article.neutral_fact.fact.strip():
-            raise ValueError('Neutral fact is empty')
         item.headline.translated_headline = handle_iranian_date_text(item.headline.dates, item.headline.translated_headline)
         article.summary = handle_iranian_date_text(article.dates, article.summary)
         item.translated_references = [handle_iranian_date_references(dates, quote)

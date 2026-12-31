@@ -137,6 +137,8 @@ class Articles(Base):
         nullable=True,
     )
     neutral_fact: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    unclusterable: Mapped[bool] = mapped_column(default=False, server_default=text('false'))
+    fact_retry_started: Mapped[bool] = mapped_column(default=False, server_default=text('false'))
     captured_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now()
@@ -329,6 +331,7 @@ class PendingItem(Base):
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     link: Mapped[str] = mapped_column(Text)
     headline: Mapped[str] = mapped_column(Text)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     published_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     political: Mapped[bool] = mapped_column(default=False, server_default=text('false'))
     last_attempted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -378,11 +381,11 @@ def get_pending_items(outlet_id: int, excluded_guids: set[str], before: datetime
         yield from batch
 
 
-def queue_item(outlet_id, guid, run_id, first_seen, link, headline, published_at):
+def queue_item(outlet_id, guid, run_id, first_seen, link, headline, published_at, description=None):
     with SessionLocal() as session:
         session.execute(insert(PendingItem).values(
             outlet_id=outlet_id, guid=guid, run_id=run_id, first_seen=first_seen,
-            link=link, headline=headline, published_at=published_at, political=False,
+            link=link, headline=headline, published_at=published_at, description=description, political=False,
         ).on_conflict_do_nothing())
         session.commit()
 

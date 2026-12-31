@@ -116,8 +116,12 @@ SUMMARIZE_INSTRUCTIONS = f"""You summarize political news articles written in \
 foreign languages for an English-speaking reader.
 
 Produce:
-- neutral_fact: one English sentence describing the article's central factual
-development, plus actors, action, target, location, and date fields. Use
+- has_factual_content: false if the supplied text contains no factual political
+development, including a refusal, navigation, a table, or a headline without
+article content. If false, neutral_fact.fact_line must be null.
+- neutral_fact: fact_line is one English sentence describing the article's central factual
+development, or null if none can be identified. Never write a refusal sentence in fact_line.
+Also provide actors, action, target, location, and date fields. Use
 canonical English names and consistent transliteration. Replace loaded terms
 with neutral terms, such as "Zionist regime" with "Israel". Do not include
 adjectives, motive, casualty framing, or attribution of blame.
