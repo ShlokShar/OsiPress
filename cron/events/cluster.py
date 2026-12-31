@@ -17,6 +17,7 @@ from cron.events.config import (
     WINDOW_DAYS,
 )
 from cron.events.vector_store import EventVectorStore
+from cron.util.log import add_log
 from shared.models import ArticleEvents, Articles, Countries, Events, MatchLog, Sources, Topics
 
 
@@ -263,10 +264,17 @@ class EventClusterer:
         ).scalars()
         for event in events:
             facts = self._event_facts(event.id)
-            if len({fact["country"] for fact in facts}) < 2:
+            if not facts:
                 continue
-            result = self.ai_service.title_event(facts, topics)
-            event.title = result.title
+            try:
+                result = self.ai_service.title_event(facts, topics)
+                title = result.title.strip()
+                if not title:
+                    raise ValueError("Empty event title")
+            except Exception as exception:
+                add_log(f"event {event.id} title failed ({type(exception).__name__}): {exception}")
+                continue
+            event.title = title
             event.topic_id = result.topic_id if result.topic_id in topic_ids else None
             event.titled_at = datetime.now(timezone.utc)
 

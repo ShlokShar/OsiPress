@@ -224,7 +224,7 @@ event_id when the facts share that episode; return null only when the factual
 development is distinct. Do not infer facts absent from the input."""
 
 EVENT_TITLE_INSTRUCTIONS = """Write a short neutral English title for the
-specific development shared by the supplied facts from multiple countries. State
+specific development shared by the supplied facts. State
 only what the reporting agrees happened. Do not summarize, explain, assign
 blame, or use loaded language. Select topic_id only from the supplied topics;
 otherwise return null."""
