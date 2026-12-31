@@ -380,6 +380,8 @@ def retry_missing_fact(article, pending, provider, country):
     with SessionLocal() as session:
         stored = session.get(Articles, article.id)
         stored.neutral_fact = fact
+        if result:
+            stored.has_factual_content = result.article.has_factual_content
         stored.unclusterable = not bool(fact.get('fact'))
         session.commit()
         session.refresh(stored)
@@ -455,6 +457,7 @@ def main() -> None:
                 log = OutletRunLog(
                     run_id=run_id, outlet_id=source_object.id, feed_size=0,
                     new_items=0, political=0, processed=0, skipped_by_cap=0,
+                    no_factual_content=0,
                     gap=False, cheap_pass_calls=0, full_pass_calls=0,
                     input_tokens=0, output_tokens=0,
                 )
@@ -587,15 +590,19 @@ def main() -> None:
                                     references_translated=result.translated_references if body_available else [],
                                     tags=processed.tags, embedding=vector,
                                     published_at=item_published_at(item_entry),
+                                    has_factual_content=processed.has_factual_content,
                                     neutral_fact=processed.neutral_fact.model_dump(by_alias=True), captured_at=run_time,
                                 )
+                                new_article = article
                                 article = add_canonical_article(
-                                    article, item_normalized,
+                                    new_article, item_normalized,
                                     pending={'outlet_id': source_object.id, 'guid': item_guid,
                                              'run_id': run_id, 'first_seen': run_time},
                                     raw_text=content if body_available else None, fetched_at=fetched_at,
                                 )
                                 saved = True
+                                if article is new_article and article.has_factual_content is False:
+                                    log.no_factual_content += 1
                                 stage_pending_item(source_object.id, item_guid, article.id, run_id, run_time)
                                 upsert_article(article, vector_service)
                                 if stage_appearance(run_id, source_object.id, article.id, item_position):

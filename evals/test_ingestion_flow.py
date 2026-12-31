@@ -46,6 +46,7 @@ def run_feed(monkeypatch, entries, info, pending=None, fetch=None, cap=1, upsert
                     output[item['id']] = SimpleNamespace(
                         headline=SimpleNamespace(translated_headline=result[1]),
                         article=SimpleNamespace(summary=result[3], references=result[4],
+                                                has_factual_content=result[9].get('_has_factual_content', True),
                                                 tags=result[6], neutral_fact=fact),
                         translated_references=result[5],
                     )
@@ -201,6 +202,16 @@ def test_successful_item_is_marked_seen(monkeypatch):
     seen, log = run_feed(monkeypatch, [entry('success', 1)], info)
     assert seen == ['success']
     assert log.processed == 1
+
+
+def test_new_article_without_factual_content_is_counted(monkeypatch):
+    def info(item):
+        return (item.title, item.title, item.link, 'summary', [], [], [], None, None,
+                {'fact': None, '_has_factual_content': False})
+
+    _, log = run_feed(monkeypatch, [entry('headline-only', 1)], info)
+    assert log.processed == 1
+    assert log.no_factual_content == 1
 
 
 def test_empty_headline_is_a_retryable_failure():

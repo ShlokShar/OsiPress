@@ -64,7 +64,8 @@ def test_fact_retry_uses_description_and_runs_once(monkeypatch, fact_line, unclu
     def request(provider, operation, items):
         calls.append(items[0])
         fact = NeutralFact(actors=[], action='', target=None, location=None, date=None, fact_line=fact_line)
-        return {str(article.id): SimpleNamespace(article=SimpleNamespace(neutral_fact=fact))}, {}
+        return {str(article.id): SimpleNamespace(article=SimpleNamespace(neutral_fact=fact,
+                                        has_factual_content=fact_line is not None))}, {}
 
     monkeypatch.setattr('cron.script.SessionLocal', Session)
     monkeypatch.setattr('cron.script.provider_request', request)
@@ -73,6 +74,7 @@ def test_fact_retry_uses_description_and_runs_once(monkeypatch, fact_line, unclu
     assert len(calls) == 1
     assert calls[0]['text'] == 'RSS description'
     assert article.unclusterable is unclusterable
+    assert article.has_factual_content is (fact_line is not None)
 
 
 def test_missing_fact_keeps_search_vectors_without_fact_embedding():

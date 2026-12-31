@@ -137,6 +137,7 @@ class Articles(Base):
         nullable=True,
     )
     neutral_fact: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    has_factual_content: Mapped[Optional[bool]] = mapped_column(nullable=True)
     unclusterable: Mapped[bool] = mapped_column(default=False, server_default=text('false'))
     fact_retry_started: Mapped[bool] = mapped_column(default=False, server_default=text('false'))
     captured_at: Mapped[datetime] = mapped_column(
@@ -280,6 +281,7 @@ class OutletRunLog(Base):
     new_items: Mapped[int] = mapped_column(Integer, default=0)
     political: Mapped[int] = mapped_column(Integer, default=0)
     processed: Mapped[int] = mapped_column(Integer, default=0)
+    no_factual_content: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     skipped_by_cap: Mapped[int] = mapped_column(Integer, default=0)
     gap: Mapped[bool] = mapped_column(default=False)
     cheap_pass_calls: Mapped[int] = mapped_column(Integer, default=0)

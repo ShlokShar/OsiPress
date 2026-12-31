@@ -78,6 +78,7 @@ def backfill_facts() -> int:
                     with SessionLocal() as session:
                         stored = session.get(Articles, article.id)
                         stored.neutral_fact = fact_data
+                        stored.has_factual_content = result.article.has_factual_content
                         session.execute(insert(ArticleText).values(article_id=article.id,
                                         raw_text=content, fetched_at=fetched_at).on_conflict_do_nothing())
                         session.commit()
