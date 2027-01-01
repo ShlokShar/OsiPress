@@ -2,7 +2,9 @@ import math
 import unittest
 from types import SimpleNamespace
 
-from shared.search_service import RRF_K, SearchService
+from qdrant_client import models
+
+from shared.search_service import MIN_RELEVANCE_SCORE, RRF_K, SearchService
 from evals.search_eval import (
     aggregate_by_category,
     average_precision,
@@ -86,6 +88,29 @@ class SearchMetricTests(unittest.TestCase):
 
 
 class HybridSearchTests(unittest.TestCase):
+    def test_qdrant_search_requests_all_candidates_and_applies_cutoff(self):
+        article = SimpleNamespace(link='matched')
+        calls = {}
+
+        class Qdrant:
+            def count(self, collection, exact):
+                return SimpleNamespace(count=250)
+
+            def query_points(self, collection, **kwargs):
+                calls.update(kwargs)
+                return SimpleNamespace(points=[SimpleNamespace(id=1, score=0.02)])
+
+        service = SearchService.__new__(SearchService)
+        service._qdrant = Qdrant()
+        service.embed = lambda _: [0.1]
+        service.sparse_embed = lambda _: models.SparseVector(indices=[1], values=[1.0])
+        service._hydrate = lambda points: [(article, points[0].score)]
+
+        self.assertEqual(service.hybrid_search('query'), [(1, article)])
+        self.assertEqual(calls['limit'], 250)
+        self.assertEqual(calls['score_threshold'], MIN_RELEVANCE_SCORE)
+        self.assertTrue(all(prefetch.limit == 250 for prefetch in calls['prefetch']))
+
     def test_rrf_rewards_results_present_in_both_rankings(self):
         lexical_only = SimpleNamespace(link="lexical")
         shared = SimpleNamespace(link="shared")
@@ -109,8 +134,8 @@ class HybridSearchTests(unittest.TestCase):
         self.assertGreater(expected_score, competing_score)
         self.assertEqual([rank for rank, _ in results], [1, 2, 3])
 
-    def test_hybrid_limits_results_to_fifteen(self):
-        articles = [SimpleNamespace(link=str(index)) for index in range(30)]
+    def test_hybrid_keeps_all_results_above_relevance_cutoff(self):
+        articles = [SimpleNamespace(link=str(index)) for index in range(100)]
         service = SearchService.__new__(SearchService)
         service.lexical_search = lambda _: [
             (article, float(index))
@@ -120,7 +145,7 @@ class HybridSearchTests(unittest.TestCase):
 
         results = service.hybrid_search_backup("query")
 
-        self.assertEqual(len(results), 15)
+        self.assertEqual(len(results), 40)
         self.assertTrue(all(
             math.isfinite(rank) for rank, _ in results
         ))

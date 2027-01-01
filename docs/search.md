@@ -1,9 +1,11 @@
 # Search
 
 Search is hybrid: dense OpenAI embeddings supply semantic relevance and BM25
-supplies keyword relevance. Qdrant stores both vectors and fuses their top 50
-results with reciprocal rank fusion (RRF); Postgres has equivalent fallback
-queries for a Qdrant outage.
+supplies keyword relevance. Qdrant fuses matching candidates using reciprocal
+rank fusion (RRF); Postgres has fallback queries for a Qdrant outage. Results
+with an RRF score below 0.01 are excluded on both paths. The 20-result pages
+and charts use the full qualifying result set; changing pages does not rerun
+the search.
 
 The two paths deliberately use the same RRF rule: `1 / (60 + rank)` using
 one-based ranks. Qdrant reports zero-based ranks, so its configured constant

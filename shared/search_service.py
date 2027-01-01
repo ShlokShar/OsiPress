@@ -10,6 +10,7 @@ from sqlalchemy import (
     literal_column,
     select
 )
+from sqlalchemy.orm import defer
 
 from shared.database import SessionLocal
 from shared.models import Articles
@@ -22,8 +23,7 @@ SPARSE_MODEL = "Qdrant/bm25"
 DENSE_VECTOR = "dense"
 SPARSE_VECTOR = "sparse"
 
-PREFETCH_LIMIT = 50
-RESULT_LIMIT = 15
+MIN_RELEVANCE_SCORE = 0.01
 
 RRF_K = 60
 MAX_SEMANTIC_DISTANCE = 0.6
@@ -116,7 +116,7 @@ class SearchService:
         point_ids = [point.id for point in points]
 
         with SessionLocal() as session:
-            statement = select(Articles).where(Articles.id.in_(point_ids))
+            statement = select(Articles).options(defer(Articles.embedding)).where(Articles.id.in_(point_ids))
             articles = session.execute(statement).scalars().all()
 
         articles_by_id = {article.id: article for article in articles}
@@ -175,7 +175,7 @@ class SearchService:
         cover-density ranking.
 
         :param text: the search query to compare against article text
-        :return: up to 50 matching articles and their lexical relevance scores
+        :return: matching articles and their lexical relevance scores
         """
 
         # Keep this expression identical to ix_articles_search_fts. Postgres
@@ -193,9 +193,9 @@ class SearchService:
             score = func.ts_rank_cd(search_vector, search_query)
             statement = (
                 select(Articles, score.label("rank"))
+                .options(defer(Articles.embedding))
                 .where(search_vector.op("@@")(search_query))
                 .order_by(score.desc())
-                .limit(50)
             )
             search_result = session.execute(statement).all()
 
@@ -215,7 +215,7 @@ class SearchService:
 
         :param text: the query to compare against article embeddings
         :param query_vector: an already-created embedding, when available
-        :return: the 50 closest articles and their cosine distances
+        :return: matching articles and their cosine distances
         """
 
         if query_vector is None:
@@ -226,12 +226,12 @@ class SearchService:
         with SessionLocal() as session:
             statement = (
                 select(Articles, distance.label("distance"))
+                .options(defer(Articles.embedding))
                 .where(
                     Articles.embedding.is_not(None),
-                    distance < MAX_SEMANTIC_DISTANCE
+                    distance <= MAX_SEMANTIC_DISTANCE
                 )
                 .order_by(distance)
-                .limit(50)
             )
 
             search_result = session.execute(statement).all()
@@ -260,25 +260,29 @@ class SearchService:
         sparse_vector = self.sparse_embed(text)
 
         try:
+            point_count = self.qdrant.count(COLLECTION, exact=True).count
+            if not point_count:
+                return []
             search_result = self.qdrant.query_points(
                 COLLECTION,
                 prefetch=[
                     models.Prefetch(
                         query=query_vector,
                         using=DENSE_VECTOR,
-                        limit=PREFETCH_LIMIT,
+                        limit=point_count,
                         score_threshold=MIN_SEMANTIC_SIMILARITY,
                     ),
                     models.Prefetch(
                         query=sparse_vector,
                         using=SPARSE_VECTOR,
-                        limit=PREFETCH_LIMIT,
+                        limit=point_count,
                     ),
                 ],
                 query=models.RrfQuery(
                     rrf=models.Rrf(k=RRF_K + 1),
                 ),
-                limit=RESULT_LIMIT,
+                score_threshold=MIN_RELEVANCE_SCORE,
+                limit=point_count,
             ).points
 
         except Exception:
@@ -339,6 +343,9 @@ class SearchService:
 
         search_result = [
             (i + 1, article_object["article"]) for i,
-            article_object in enumerate(sorted_scores.values())
+            article_object in enumerate(
+                item for item in sorted_scores.values()
+                if item["score"] >= MIN_RELEVANCE_SCORE
+            )
         ]
-        return search_result[:RESULT_LIMIT]
+        return search_result

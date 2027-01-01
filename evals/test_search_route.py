@@ -65,6 +65,22 @@ def test_search_renders_every_match(monkeypatch):
     assert "7 articles from 1 outlet" in page
 
 
+def test_search_facets_include_results_beyond_first_page(monkeypatch):
+    rows = [_row(index) for index in range(1, 46)]
+    calls = []
+    _patch(monkeypatch, rows, calls)
+
+    response = main.app.test_client().get('/search?q=energy&countries=ir')
+    page = response.get_data(as_text=True)
+
+    assert response.status_code == 200
+    assert calls == ['energy']
+    assert page.count('class="osi-result"') == 45
+    assert '45 articles from 1 outlet' in page
+    assert 'title="45"' in page
+    assert 'search-pagination.js' in page
+
+
 def test_search_highlights_the_query(monkeypatch):
     _patch(monkeypatch, [_row(1)], [])
 

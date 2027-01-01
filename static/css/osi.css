@@ -1320,6 +1320,9 @@ a.osi-globe-card-title:hover { color: var(--osi-teal-link-hover); }
   padding: 20px 0;
   border-bottom: 1px solid var(--osi-rule-soft);
 }
+.osi-result[hidden], .osi-search-pagination[hidden] { display: none; }
+.osi-search-pagination { display: flex; align-items: center; gap: 16px; padding: 20px 0; }
+.osi-search-pagination button:disabled { opacity: 0.5; cursor: default; }
 .osi-result-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 12px; }
 .osi-result-outlet { display: flex; align-items: center; gap: 8px; font-weight: 600; }
 .osi-result-date { margin-left: auto; color: var(--osi-ink-muted); }

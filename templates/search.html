@@ -50,7 +50,7 @@
     {% else %}
     <div class="osi-search-summary">
         <h2>&ldquo;{{ query }}&rdquo;</h2>
-        <p>{{ search.summary }} among the top search results</p>
+        <p>{{ search.summary }}</p>
     </div>
 
     <section class="osi-filters">
@@ -131,10 +131,16 @@
         </article>
         {% endfor %}
     </section>
+    <nav class="osi-search-pagination" aria-label="Search result pages" hidden>
+        <button class="osi-button" type="button" data-page="previous">Previous</button>
+        <span aria-live="polite" data-page-status></span>
+        <button class="osi-button" type="button" data-page="next">Next</button>
+    </nav>
     {% endif %}
 </main>
 {% endblock %}
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/controls.js') }}"></script>
+<script src="{{ url_for('static', filename='js/search-pagination.js') }}"></script>
 {% endblock %}
