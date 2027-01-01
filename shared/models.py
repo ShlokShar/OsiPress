@@ -32,6 +32,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import (
     Mapped,
+    defer,
     mapped_column
 )
 from sqlalchemy.dialects.postgresql import insert
@@ -733,6 +734,7 @@ def _get_run_headlines(
             Sources.political_leaning,
             Articles,
         )
+        .options(defer(Articles.embedding))
         .join(Sources, Sources.country_id == Countries.id)
         .join(
             ArticleAppearances,
@@ -794,6 +796,7 @@ def get_headlines_by_country(
                     Sources.political_leaning,
                     Articles,
                 )
+                .options(defer(Articles.embedding))
                 .join(Sources, Sources.country_id == Countries.id)
                 .join(Articles, Articles.source_id == Sources.id)
                 .join(
@@ -989,6 +992,7 @@ def _event_members(session, event_ids: list[int], before: Optional[datetime] = N
             Sources,
             Countries.name,
         )
+        .options(defer(Articles.embedding))
         .join(Articles, Articles.id == ArticleEvents.article_id)
         .join(Sources, Sources.id == Articles.source_id)
         .join(Countries, Countries.id == Sources.country_id)
@@ -1413,6 +1417,7 @@ def get_latest_headline_by_outlet(
             if rows is None:
                 rows = (
                     session.query(Countries.name, Sources.name, Sources.political_leaning, Articles)
+                    .options(defer(Articles.embedding))
                     .join(Sources, Sources.country_id == Countries.id)
                     .join(Articles, Articles.source_id == Sources.id)
                     .filter(Articles.captured_at >= start, Articles.captured_at < end)
@@ -1470,6 +1475,7 @@ def get_day_articles(
             if rows is None:
                 rows = (
                     session.query(Countries.name, Sources.name, Sources.political_leaning, Articles)
+                    .options(defer(Articles.embedding))
                     .join(Sources, Sources.country_id == Countries.id)
                     .join(Articles, Articles.source_id == Sources.id)
                     .filter(Articles.captured_at >= start, Articles.captured_at < end)
@@ -1486,6 +1492,7 @@ def get_day_articles(
                 )
                 rows = (
                     session.query(Countries.name, Sources.name, Sources.political_leaning, Articles)
+                    .options(defer(Articles.embedding))
                     .join(Sources, Sources.country_id == Countries.id)
                     .join(Articles, Articles.source_id == Sources.id)
                     .filter(Articles.id.in_(article_ids))
